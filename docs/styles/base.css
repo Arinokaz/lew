@@ -1,4 +1,5 @@
 html {
+  scroll-padding-block: var(--header-height) var(--nav-height);
   font-family: var(--font-sans);
   font-size: var(--font-size-base);
   background: var(--color-bg);

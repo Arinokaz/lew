@@ -6,28 +6,44 @@ class ToastStack extends HTMLElement {
 
   connectedCallback() {
     if (!this.id) this.id = "toast-stack";
-    window.addEventListener("lew:toast", (e) => this.show(e.detail));
+    window.addEventListener("lew:toast", this._onToast);
   }
 
-  show({ id, message, kind = "info", duration = 3500 }) {
+  _onToast = e => this.show(e.detail);
+
+  disconnectedCallback() {
+    window.removeEventListener("lew:toast", this._onToast);
+    for (const { timer, toast } of this._toasts.values()) {
+      clearTimeout(timer);
+      toast.remove();
+    }
+    this._toasts.clear();
+  }
+
+  show({ id, message, kind = "info", duration = 3500, onClick }) {
     if (!id) id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const toast = document.createElement("div");
+    if (this._toasts.has(id)) return id;
+    const toast = document.createElement(onClick ? "button" : "div");
     toast.className = `toast toast--${kind}`;
-    toast.setAttribute("role", kind === "error" ? "alert" : "status");
+    if (onClick) {
+      toast.type = "button";
+      toast.classList.add("toast--action");
+      toast.addEventListener("click", onClick, { once: true });
+    } else toast.setAttribute("role", kind === "error" ? "alert" : "status");
     toast.textContent = message;
     this.appendChild(toast);
-    this._toasts.set(id, toast);
-
-    setTimeout(() => this.dismiss(id), duration);
+    const timer = duration > 0 ? setTimeout(() => this.dismiss(id), duration) : null;
+    this._toasts.set(id, { toast, timer });
     return id;
   }
 
   dismiss(id) {
-    const toast = this._toasts.get(id);
-    if (!toast) return;
-    toast.style.opacity = "0";
-    setTimeout(() => {
-      toast.remove();
+    const entry = this._toasts.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    entry.toast.classList.add("toast--closing");
+    entry.timer = setTimeout(() => {
+      entry.toast.remove();
       this._toasts.delete(id);
     }, 200);
   }

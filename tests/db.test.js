@@ -1,6 +1,7 @@
 import { test, describe, before, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
+import { todayKey } from "../docs/src/services/date.js";
 
 import "fake-indexeddb/auto";
 
@@ -32,6 +33,28 @@ before(async () => {
 });
 
 describe("db + SRS integration", () => {
+  test("a failed merge rolls back writes to earlier backup tables", async () => {
+    const db = (await import("../docs/src/services/db.js")).default;
+    const { importFromJson } = await import("../docs/src/services/backup.js");
+    const word = { id: 7000, word: "before" };
+    await db.words.put(word);
+    await assert.rejects(importFromJson(JSON.stringify({ data: {
+      words: [{ ...word, word: "after" }], progress: [{}],
+    } })));
+    assert.deepEqual(await db.words.get(word.id), word);
+  });
+
+  test("old or malformed daily counters remain numeric when reviewed and charted", async () => {
+    const db = (await import("../docs/src/services/db.js")).default;
+    const { recordReview, getLast7DaysStats } = await import("../docs/src/services/stats.js");
+    await db.stats.put({ date: todayKey(), correct: "2", reviewed: "unknown", xp: "8" });
+    await recordReview({ correct: true, xp: 5 });
+    const week = await getLast7DaysStats();
+    assert.equal(week.length, 7);
+    const today = week.at(-1);
+    assert.deepEqual([today.reviewed, today.correct, today.wrong, today.xp], [1, 3, 0, 13]);
+  });
+
   beforeEach(async () => {
     await resetDb();
     if (typeof localStorage !== "undefined") localStorage.clear();
@@ -197,7 +220,7 @@ describe("db + SRS integration", () => {
 
     await db.stats.clear();
     await ensureTodayStats();
-    const before = await db.stats.get(new Date().toISOString().slice(0, 10));
+    const before = await db.stats.get(todayKey());
     const baseCorrect = before.correct;
     const baseWrong = before.wrong;
     const baseReviewed = before.reviewed;

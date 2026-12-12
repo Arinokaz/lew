@@ -4,7 +4,7 @@ import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import {
   recordQuizResult,
-  pointsForQuizType,
+  normalizeProgress,
   getDailyLearnPool,
   getDebtByLevel,
 } from "../services/srs.js";
@@ -23,6 +23,7 @@ import { shuffleInPlace } from "../services/random.js";
 import { escapeHtml } from "../utils/html.js";
 import { renderQuizSelector, bindQuizSelector } from "../quiz-selector.js";
 import { setQuizActive } from "../quiz-state.js";
+import { showSessionResult } from "../components/session-result.js";
 import "../components/quiz-choice.js";
 import "../components/quiz-letters.js";
 import "../components/quiz-input.js";
@@ -45,7 +46,7 @@ export async function mount(outlet) {
   let active = true;
   const cleanup = () => {
     active = false;
-    setQuizActive(false);
+    if (outlet.isConnected) setQuizActive(false);
   };
 
   outlet.innerHTML = `<div class="learn-page"><div class="empty-state" role="status" aria-live="polite"><div class="spinner" aria-label="${escapeHtml(i18n.t("common.loading"))}"></div></div></div>`;
@@ -66,7 +67,7 @@ export async function mount(outlet) {
     if (!pool.length) {
       outlet.innerHTML = `
         <div class="empty-state">
-          <div class="empty-state__icon"><lew-icon name="party" size="48"></lew-icon></div>
+          <div class="empty-state__icon" data-companion-zone="learn-empty"><lew-icon name="party" size="48"></lew-icon></div>
           <div class="empty-state__title">${i18n.t("learn.empty")}</div>
           <a href="/" class="btn" data-link>${i18n.t("dashboard.title")}</a>
         </div>
@@ -99,7 +100,7 @@ export async function mount(outlet) {
 function showDebtWarning(outlet, pool, translationLang, dailyNorm, activeLevels, debt, isActive) {
   outlet.innerHTML = `
     <div class="learn-page">
-      <h1 class="page__title">${i18n.t("learn.title")}</h1>
+      <h1 class="page__title" data-companion-zone="review-notice">${i18n.t("learn.title")}</h1>
       <div class="debt-card debt-card--moderate" role="alert">
         <div class="debt-card__head">
           <span class="debt-card__label">${escapeHtml(i18n.t("learn.debtWarningTitle"))}</span>
@@ -166,8 +167,9 @@ async function runSession(outlet, pool, translationLang, quizType, dailyNorm, ac
     if (idx === -1) {
       const minutes = Math.max(1, Math.round((Date.now() - sessionStart) / 60000));
       await addSessionBonus(SESSION_BONUS, minutes);
+      if (!isActive()) return;
       setQuizActive(false);
-      drawCompletion(outlet, answers, SESSION_BONUS, () => {
+      showSessionResult(outlet, answers, SESSION_BONUS, i18n.t("learn.repeatSession"), () => {
         if (!isActive()) return;
         setQuizActive(true);
         shuffleInPlace(items);
@@ -189,8 +191,9 @@ async function runSession(outlet, pool, translationLang, quizType, dailyNorm, ac
       draw();
       return;
     }
+    if (!isActive()) return;
     drawQuiz(outlet, item, idx, items.length, card, quizType, async (result) => {
-      answers.push(result);
+      answers.push({ ...result, word: item.word });
       if (result.progress) item.progress = result.progress;
       item.seenInSession = true;
       draw();
@@ -207,16 +210,16 @@ function drawGraduatedNotice(progress) {
 
 function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) {
   const { word } = item;
-  const progress = item.progress || {};
+  const progress = normalizeProgress(item.progress);
   const accumulated = progress.accumulatedToday || 0;
   const points = progress.points || 0;
 
   outlet.innerHTML = `
     <div class="learn-page">
       <div class="quiz">
-        <div class="quiz__progress">${i18n.t("quiz.progress", idx + 1, total)}</div>
-        <progress-bar value="${idx + 1}" max="${total}"></progress-bar>
-        <div class="word-progress" aria-live="polite">
+        <div class="quiz__progress"><span>${i18n.t("quiz.progress", idx + 1, total)}</span><strong>${i18n.t(`quizType.${quizType}`)}</strong></div>
+        <progress-bar value="${idx}" max="${total}"></progress-bar>
+        <details class="word-progress"><summary>${i18n.t("quiz.wordProgress")}</summary>
           <div class="word-progress__row">
             <span class="word-progress__pts">${points}/100</span>
             <span class="word-progress__today">${i18n.t("learn.todayProgress", accumulated, 20)}</span>
@@ -224,14 +227,15 @@ function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) 
           <div class="word-progress__bar" aria-hidden="true">
             <div class="word-progress__bar-fill" style="width:${Math.min(100, (accumulated / 20) * 100)}%"></div>
           </div>
-        </div>
+        </details>
         ${accumulated >= 20 ? drawGraduatedNotice(progress) : ""}
-        <div id="quiz-mount"></div>
+        <div id="quiz-mount"><div data-companion-zone="lesson" aria-hidden="true"></div></div>
       </div>
     </div>
   `;
   const mountEl = outlet.querySelector("#quiz-mount");
   const quizEl = document.createElement(card.tag);
+  quizEl.feedbackWord = item.word;
   for (const [k, v] of Object.entries(card.attrs)) {
     if (v === true) quizEl.setAttribute(k, "");
     else if (v !== false && v != null) quizEl.setAttribute(k, String(v));
@@ -249,9 +253,9 @@ function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) 
         onResult({ wordId: word.id, correct: false, skipped: true, isNew: true, quizType });
         return;
       }
-      let event, updatedProgress;
+      let event, updatedProgress, pts;
       try {
-        ({ event, progress: updatedProgress } = await recordQuizResult(word.id, quizType, correct));
+        ({ event, progress: updatedProgress, pointsEarned: pts } = await recordQuizResult(word.id, quizType, correct));
       } catch (e) {
         console.error("[learn] recordQuizResult", e);
         toastError(i18n.t("common.error"));
@@ -263,7 +267,6 @@ function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) 
       invalidateDistractorCache();
       item.progress = updatedProgress;
       const xp = xpForQuizType(quizType, correct);
-      const pts = correct ? pointsForQuizType(quizType) : 0;
       const stageUp = event === "stage-up" || event === "mastered";
       const elapsedSec = Math.max(1, Math.round((Date.now() - cardStartMs) / 1000));
       if (correct && !studied) speed = Math.round((60 / elapsedSec) * 10) / 10;
@@ -281,7 +284,7 @@ function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) 
           pointsEarned: pts,
           stageUp,
           neutral: !!studied,
-          audio: quizType.startsWith("audio-"),
+          audio: quizType.includes("audio"),
           speed,
         });
       } catch (e) {
@@ -309,26 +312,4 @@ function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) 
       answering = false;
     }
   });
-}
-
-function drawCompletion(outlet, answers, bonus, onRepeat) {
-  const graded = answers.filter((a) => !a.studied);
-  const correct = graded.filter((a) => a.correct && !a.skipped).length;
-  const total = graded.length;
-  const baseXp = answers.reduce((s, a) => s + (a.xp || 0), 0);
-  const xp = baseXp + bonus;
-  outlet.innerHTML = `
-    <div class="empty-state">
-      <div class="empty-state__icon"><lew-icon name="trophy" size="48"></lew-icon></div>
-      <div class="empty-state__title">${i18n.t("quiz.sessionComplete")}</div>
-      <p class="text-muted">${i18n.t("quiz.accuracy", correct, total)}</p>
-      <p class="text-muted">${i18n.t("quiz.xpEarned", xp)}</p>
-      <p class="text-subtle">+${bonus} bonus</p>
-      <button class="btn btn--block" id="btn-repeat" type="button">${i18n.t("learn.repeatSession")}</button>
-      <a href="/" class="btn btn--block btn--secondary" data-link>${i18n.t("dashboard.title")}</a>
-    </div>
-  `;
-  if (onRepeat) {
-    outlet.querySelector("#btn-repeat").addEventListener("click", () => onRepeat());
-  }
 }

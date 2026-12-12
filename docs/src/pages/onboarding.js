@@ -3,6 +3,7 @@ import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import { importFromUrl, isImported } from "../services/import.js";
 import { toastError, toastSuccess } from "../components/toast.js";
+import "../components/progress-bar.js";
 
 const STEPS = ["welcome", "lang-ui", "lang-tr", "norm", "import", "done"];
 
@@ -25,10 +26,19 @@ export async function mount(outlet) {
     importError: null,
   };
 
+  let renderedStep;
   const render = () => {
     if (!mounted) return;
     outlet.innerHTML = renderStep(state);
     bindStep(outlet, state, render, advance, back);
+    if (renderedStep !== undefined && renderedStep !== state.step) {
+      const heading = outlet.querySelector("h1");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus();
+      }
+    }
+    renderedStep = state.step;
   };
 
   const advance = async () => {
@@ -61,7 +71,10 @@ function renderStepIndicators(state) {
     const cls = i < state.step ? "onboarding-step--done" : i === state.step ? "onboarding-step--active" : "";
     return `<span class="onboarding-step ${cls}" aria-hidden="true"></span>`;
   }).join("");
-  return `<div class="onboarding-steps" aria-hidden="true">${items}</div>`;
+  return `<div class="onboarding__step-head" data-companion-zone="setup-step">
+    <span>Oxford 5000</span>
+    <span>${i18n.t("onboarding.stepCount", { step: state.step + 1, total: STEPS.length })}</span>
+  </div><div class="onboarding-steps" aria-hidden="true">${items}</div>`;
 }
 
 function renderStep(state) {
@@ -73,10 +86,17 @@ function renderStep(state) {
         <div class="onboarding onboarding--welcome">
           ${indicators}
           <div class="onboarding__welcome">
-            <h1 class="page__title">${i18n.t("onboarding.welcome")}</h1>
+            <h1 class="page__title" data-companion-zone="welcome">${i18n.t("onboarding.welcome")}</h1>
             <p class="page__subtitle">${i18n.t("onboarding.description")}</p>
+            <details class="sample-card">
+              <summary><small>${i18n.t("onboarding.sample")}</small>
+                <strong lang="en">curious</strong>
+                <span>${i18n.t("onboarding.turnCard")} <lew-icon name="repeat" size="16"></lew-icon></span>
+              </summary>
+              <p lang="${state.translationLang === "ua" ? "uk" : "ru"}">${state.translationLang === "ua" ? "допитливий" : "любопытный"}</p>
+            </details>
             <button class="btn btn--large btn--block" data-action="next" type="button">
-              ${i18n.t("onboarding.next")}
+              ${i18n.t("onboarding.setUp")}
             </button>
           </div>
         </div>
@@ -91,7 +111,7 @@ function renderStep(state) {
             ${langs
               .map(
                 (l) => `
-              <button class="btn onboarding__choice ${state.uiLang === l ? "btn--primary" : "btn--secondary"}" data-lang="${l}" type="button">
+              <button class="btn onboarding__choice" aria-pressed="${state.uiLang === l}" data-lang="${l}" type="button">
                 ${i18n.t(`langs.${l}`)}
               </button>
             `
@@ -115,7 +135,7 @@ function renderStep(state) {
             ${langs
               .map(
                 (l) => `
-              <button class="btn onboarding__choice ${state.translationLang === l ? "btn--primary" : "btn--secondary"}" data-lang="${l}" type="button">
+              <button class="btn onboarding__choice" aria-pressed="${state.translationLang === l}" data-lang="${l}" type="button">
                 ${i18n.t(`langs.${l}`)}
               </button>
             `
@@ -164,7 +184,8 @@ function renderStep(state) {
           </div>
           ${
             state.importError
-              ? `<div class="text-error text-center mt-3">${escapeHtml(state.importError)}</div>`
+               ? `<div class="text-error" role="alert">${escapeHtml(state.importError)}</div>
+                  <button class="btn" type="button" data-action="retry">${i18n.t("common.retry")}</button>`
               : ""
           }
         </div>
@@ -174,8 +195,8 @@ function renderStep(state) {
         <div class="onboarding">
           ${indicators}
           <div class="empty-state onboarding__finish">
-            <div class="empty-state__icon">✅</div>
-            <div class="empty-state__title">${i18n.t("onboarding.start")}</div>
+            <div class="companion-bay" data-companion-zone="imported"><span class="onboarding__mark"><lew-icon name="check" size="32"></lew-icon></span></div>
+            <h1 class="page__title">${i18n.t("onboarding.importSuccess")}</h1>
             <button class="btn btn--large btn--block" data-action="finish" type="button">
               ${i18n.t("onboarding.start")}
             </button>
@@ -188,10 +209,17 @@ function renderStep(state) {
 }
 
 function bindStep(outlet, state, render, advance, back) {
+  outlet.querySelector("[data-action='retry']")?.addEventListener("click", () => {
+    state.importError = null;
+    state.importProgress = 0;
+    render();
+    runImport(outlet, state, render);
+  });
   outlet.querySelectorAll("[data-action='next']").forEach((btn) =>
     btn.addEventListener("click", () => {
       i18n.setLang(state.uiLang);
       settings.set("uiLang", state.uiLang);
+      window.__appShell?.refresh();
       settings.set("translationLang", state.translationLang);
       settings.set("dailyNorm", state.dailyNorm);
       advance();
@@ -213,6 +241,7 @@ function bindStep(outlet, state, render, advance, back) {
       if (step === "lang-ui") state.uiLang = lang;
       else if (step === "lang-tr") state.translationLang = lang;
       render();
+      outlet.querySelector(`[data-lang="${lang}"]`)?.focus();
     });
   });
 
@@ -220,6 +249,7 @@ function bindStep(outlet, state, render, advance, back) {
     btn.addEventListener("click", () => {
       state.dailyNorm = Number(btn.getAttribute("data-norm"));
       render();
+      outlet.querySelector(`[data-norm="${state.dailyNorm}"]`)?.focus();
     });
   });
 }

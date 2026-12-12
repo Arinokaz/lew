@@ -11,7 +11,7 @@ class QuizCloze extends BaseQuizElement {
   }
 
   static get observedAttributes() {
-    return ["sentence", "translation", "options", "correct-index", "word-type"];
+    return ["sentence", "translation", "options", "correct-index", "word-type", "target"];
   }
 
   connectedCallback() {
@@ -35,7 +35,7 @@ class QuizCloze extends BaseQuizElement {
     }
     const correctIndex = Number(this.getAttribute("correct-index") || 0);
 
-    this._target = (options[correctIndex] || "").toString();
+    this._target = this.getAttribute("target") || options[correctIndex] || "";
     this._options = options;
     this._correctIndex = correctIndex;
 

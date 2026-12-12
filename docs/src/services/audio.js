@@ -52,7 +52,7 @@ export async function playAudioUrl(url) {
     const audio = ensureAudio();
     if (!audio) return false;
     audio.src = url;
-    await audio.play().catch(() => {});
+    await audio.play();
     return true;
   } catch (e) {
     return false;

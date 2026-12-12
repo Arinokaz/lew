@@ -209,6 +209,30 @@ describe("smoke test — components and pages", () => {
     assert.equal(i.t("quiz.xpEarned", 0), "+0 XP");
   });
 
+  test("wrong typed cloze stays readable until Continue; a correct typed word is accepted", async () => {
+    await import("../docs/src/components/quiz-cloze.js");
+    for (const [guess, expected] of [["stream", false], [" River ", true]]) {
+      const card = document.createElement("quiz-cloze");
+      card.setAttribute("sentence", "Cross the ___.");
+      card.setAttribute("target", "river");
+      document.body.appendChild(card);
+      let answered = false;
+      const answer = new Promise(resolve => card.setOnAnswer(result => {
+        answered = true;
+        resolve(result);
+      }));
+      card.querySelector("input").value = guess;
+      card.querySelector('[data-action="submit"]').click();
+      if (!expected) {
+        assert.equal(answered, false);
+        assert.match(card.querySelector(".quiz__correct-answer").textContent, /river/);
+        card.querySelector(".quiz__continue").click();
+      }
+      assert.equal((await answer).correct, expected);
+      card.remove();
+    }
+  });
+
   test("quiz-choice does NOT autoplay audio on render", async () => {
     await import("../docs/src/components/quiz-choice.js");
     const q = document.createElement("quiz-choice");

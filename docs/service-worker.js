@@ -1,20 +1,27 @@
-const BUILD = "v1.3.1";
-const APP_CACHE = `lew-app-${BUILD}`;
-const DATA_CACHE = `lew-data-${BUILD}`;
-const AUDIO_CACHE = `lew-audio-${BUILD}`;
+const APP_CACHE = "lew-app-v1.17.0";
+const DATA_CACHE = "lew-data-v1.3.1";
+const AUDIO_CACHE = "lew-audio-v1.3.1";
 
 const APP_SHELL = [
   "./",
   "./index.html",
   "./404.html",
   "./manifest.json",
+  "./icons/icon-192.png",
+  "./icons/icon-512.png",
+  "./icons/maskable-icon-512.png",
+  "./icons/apple-touch-icon-180.png",
   "./styles/reset.css",
   "./styles/tokens.css",
   "./styles/base.css",
   "./styles/components.css",
+  "./styles/companion.css",
   "./src/vendor/dexie.min.mjs",
   "./src/app.js",
   "./src/router.js",
+  "./src/quiz-selector.js",
+  "./src/quiz-state.js",
+  "./src/utils/html.js",
   "./src/services/db.js",
   "./src/services/srs.js",
   "./src/services/import.js",
@@ -31,14 +38,25 @@ const APP_SHELL = [
   "./src/services/backup.js",
   "./src/services/quiz-factory.js",
   "./src/components/icon.js",
+  "./src/components/companion.js",
+  "./src/components/companion-actions.js",
+  "./src/components/companion-album.js",
+  "./src/components/companion-arcade.js",
+  "./src/components/companion-repertoire.js",
+  "./src/services/companion-memory.js",
+  "./src/components/companion-layout.js",
+  "./src/components/companion-gestures.js",
   "./src/components/dialog.js",
   "./src/components/app-shell.js",
+  "./src/components/session-result.js",
   "./src/components/toast.js",
   "./src/components/word-card.js",
   "./src/components/audio-player.js",
   "./src/components/quiz-choice.js",
   "./src/components/quiz-letters.js",
   "./src/components/quiz-input.js",
+  "./src/components/base-quiz-element.js",
+  "./src/components/quiz-preview.js",
   "./src/components/quiz-cloze.js",
   "./src/components/progress-bar.js",
   "./src/components/streak-badge.js",
@@ -65,25 +83,10 @@ self.addEventListener("install", (event) => {
         caches.open(APP_CACHE),
         caches.open(DATA_CACHE),
       ]);
-      await Promise.all(
-        APP_SHELL.map(async (url) => {
-          try {
-            await appCache.add(url);
-          } catch (e) {
-            console.warn("[SW] failed to precache", url);
-          }
-        })
-      );
-      await Promise.all(
-        DATA_URLS.map(async (url) => {
-          try {
-            await dataCache.add(url);
-          } catch (e) {
-            console.warn("[SW] failed to precache data", url);
-          }
-        })
-      );
-      await self.skipWaiting();
+      await Promise.all([
+        appCache.addAll(APP_SHELL.map(url => new Request(url, { cache: "reload" }))),
+        dataCache.addAll(DATA_URLS),
+      ]);
     })()
   );
 });
@@ -94,7 +97,7 @@ self.addEventListener("activate", (event) => {
       const keys = await caches.keys();
       await Promise.all(
         keys
-          .filter((k) => ![APP_CACHE, DATA_CACHE, AUDIO_CACHE].includes(k))
+          .filter((k) => k.startsWith("lew-app-") && k !== APP_CACHE)
           .map((k) => caches.delete(k))
       );
       await self.clients.claim();
@@ -149,7 +152,7 @@ async function audioStrategy(req) {
   try {
     const res = await fetch(new Request(req.url, { mode: "no-cors" }));
     if (res && (res.ok || res.type === "opaque")) {
-      try { cache.put(req, res.clone()); } catch (e) {}
+      try { await cache.put(req, res.clone()); } catch (e) {}
     }
     return res;
   } catch (e) {
@@ -183,7 +186,9 @@ async function cacheFirst(req, cacheName) {
   if (cached) return cached;
   try {
     const res = await fetch(req);
-    if (res.ok) cache.put(req, res.clone());
+    if (res.ok) {
+      try { await cache.put(req, res.clone()); } catch {}
+    }
     return res;
   } catch (e) {
     return cached || new Response("Offline", { status: 503 });

@@ -10,6 +10,8 @@ export const DEFAULTS = Object.freeze({
   activeLevels: ["A1", "A2", "B1", "B2", "C1"],
   soundEnabled: true,
   vibrationEnabled: true,
+  companionEnabled: true,
+  companionQuickActions: null,
 });
 
 const KEY_MAP = {
@@ -22,6 +24,8 @@ const KEY_MAP = {
   activeLevels: "activeLevels",
   soundEnabled: "soundEnabled",
   vibrationEnabled: "vibrationEnabled",
+  companionEnabled: "companionEnabled",
+  companionQuickActions: "companionQuickActions",
 };
 
 let cache = null;

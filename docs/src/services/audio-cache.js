@@ -1,4 +1,4 @@
-const CACHE_NAME = "lew-audio-v1";
+const CACHE_NAME = "lew-audio-v1.3.1";
 
 export async function getCached(url) {
   if (!url) return null;

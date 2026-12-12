@@ -2,6 +2,8 @@ import db from "./db.js";
 import { todayKey } from "./date.js";
 import { levenshtein, shuffle } from "./random.js";
 import { PREVIEW_QUIZ_TYPE } from "./srs.js";
+import * as settings from "./settings.js";
+import * as i18n from "./i18n.js";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const _distractorCache = new Map();
@@ -39,27 +41,19 @@ function setCached(key, words) {
 }
 
 async function getPool(word, activeLevels) {
-  const filterLevels = activeLevels && activeLevels.length > 0
-    ? activeLevels
-    : (word.level ? [word.level] : null);
-  if (filterLevels && !filterLevels.includes(word.level)) {
+  if (activeLevels?.length && !activeLevels.includes(word.level)) {
     return [];
   }
-  const key = filterLevels
-    ? filterLevels.slice().sort().join(",") + ":" + (word.type || "")
-    : `${word.level}:${word.type}`;
+  const key = word.level;
   let pool = getCached(key);
   if (!pool) {
     pool = await db.words
       .where("level")
-      .anyOf(filterLevels || [word.level])
+      .equals(word.level)
       .toArray();
-    if (word.type) {
-      pool = pool.filter((w) => w.type === word.type);
-    }
     setCached(key, pool);
   }
-  return filterLevels ? pool.filter((w) => w.id !== word.id) : pool.filter((w) => w.id !== word.id);
+  return pool;
 }
 
 async function getProgressIndex() {
@@ -85,105 +79,39 @@ export function invalidateDistractorCache() {
 
 export { escapeHtml, regexEscape };
 
-async function getDistractorsForWord(word, count = 3, activeLevels) {
+async function choiceOptions(word, activeLevels, label = w => w.word, audio = false) {
   const pool = await getPool(word, activeLevels);
-  const sameType = pool.filter((w) => w.type === word.type);
-  const source = sameType.length >= count ? sameType : pool;
   const progressMap = await getProgressIndex();
   const today = todayKey();
-
-  const candidates = source.filter((w) => {
-    const p = progressMap.get(w.id);
-    if (p && p.lastTouchedDate === today) return false;
-    return true;
-  });
-
-  const preferred = [];
-  const others = [];
-  for (const w of candidates) {
-    const p = progressMap.get(w.id);
-    if (p && (p.points || 0) >= 40) preferred.push(w);
-    else others.push(w);
+  const candidates = [];
+  for (const other of shuffle(pool)) {
+    const progress = progressMap.get(other.id);
+    if (other.word === word.word || progress?.lastTouchedDate === today) continue;
+    candidates.push({
+      text: label(other),
+      distance: audio ? Math.min(4, levenshtein(word.word, other.word)) : 0,
+      sameType: other.type === word.type,
+      learned: progress?.points >= 40,
+    });
   }
-
-  const result = [];
-  const shuffledPreferred = shuffle(preferred);
-  for (const w of shuffledPreferred) {
-    if (result.length >= count) break;
-    result.push(w);
+  candidates.sort((a, b) => a.distance - b.distance || b.sameType - a.sameType || b.learned - a.learned);
+  const options = new Set([label(word)]);
+  for (const { text } of candidates) {
+    if (text) options.add(text);
+    if (options.size === 4) break;
   }
-  if (result.length < count) {
-    for (const w of shuffle(others)) {
-      if (result.length >= count) break;
-      if (!result.includes(w)) result.push(w);
-    }
-  }
-  if (result.length < count) {
-    for (const w of shuffle(source)) {
-      if (result.length >= count) break;
-      if (!result.includes(w)) result.push(w);
-    }
-  }
-  return result.slice(0, count);
-}
-
-async function getAudioDistractorsForWord(word, count = 3, activeLevels) {
-  const filterLevels = activeLevels && activeLevels.length > 0
-    ? activeLevels
-    : [word.level];
-  if (!filterLevels.includes(word.level)) return [];
-  const key = `audio:${filterLevels.slice().sort().join(",")}`;
-  let pool = getCached(key);
-  if (!pool) {
-    pool = await db.words
-      .where("level")
-      .anyOf(filterLevels)
-      .toArray();
-    setCached(key, pool);
-  }
-  pool = pool.filter((w) => w.id !== word.id);
-  const progressMap = await getProgressIndex();
-  const today = todayKey();
-
-  const candidates = pool.filter((w) => {
-    const p = progressMap.get(w.id);
-    if (p && p.lastTouchedDate === today) return false;
-    return true;
-  });
-
-  const scored = candidates.map((w) => ({
-    word: w,
-    dist: levenshtein(w.word, word.word),
-  }));
-  scored.sort((a, b) => a.dist - b.dist);
-  const close = scored.filter((s) => s.dist <= 3).slice(0, count);
-  const result = close.map((s) => s.word);
-  if (result.length < count) {
-    const preferredRemaining = candidates
-      .filter((w) => !result.includes(w) && (() => {
-        const p = progressMap.get(w.id);
-        return p && (p.points || 0) >= 40;
-      })());
-    const extra1 = shuffle(preferredRemaining).slice(0, count - result.length);
-    result.push(...extra1);
-  }
-  if (result.length < count) {
-    const extra = shuffle(candidates.filter((w) => !result.includes(w))).slice(
-      0,
-      count - result.length
-    );
-    result.push(...extra);
-  }
-  return result.slice(0, count);
+  return shuffle([...options]);
 }
 
 function getTranslation(word, lang) {
   return word.translations?.[lang] || word.translations?.ru || "";
 }
 
-function shuffleOptions(correct, distractors) {
-  const all = [correct, ...distractors];
-  return shuffle(all);
+function quizAudioUrl(word) {
+  const first = settings.get("accent") === "uk" ? "uk" : "us";
+  const other = first === "uk" ? "us" : "uk";
+  return word.audio?.[`${first}_mp3`] || word.audio?.[`${first}_ogg`] ||
+    word.audio?.[`${other}_mp3`] || word.audio?.[`${other}_ogg`] || "";
 }
 
 function quizSpec(tag, attrs) {
@@ -191,12 +119,8 @@ function quizSpec(tag, attrs) {
 }
 
 export async function quizEnToL1(word, lang, activeLevels) {
-  const distractors = await getDistractorsForWord(word, 3, activeLevels);
   const correctTr = getTranslation(word, lang);
-  const options = shuffleOptions(
-    correctTr,
-    distractors.map((d) => getTranslation(d, lang))
-  );
+  const options = await choiceOptions(word, activeLevels, w => getTranslation(w, lang));
   return quizSpec("quiz-choice", {
     prompt: word.word,
     options: JSON.stringify(options),
@@ -206,12 +130,8 @@ export async function quizEnToL1(word, lang, activeLevels) {
 }
 
 export async function quizL1ToEn(word, lang, activeLevels) {
-  const distractors = await getDistractorsForWord(word, 3, activeLevels);
   const translation = getTranslation(word, lang);
-  const options = shuffleOptions(
-    word.word,
-    distractors.map((d) => d.word)
-  );
+  const options = await choiceOptions(word, activeLevels);
   return quizSpec("quiz-choice", {
     prompt: translation,
     options: JSON.stringify(options),
@@ -221,16 +141,12 @@ export async function quizL1ToEn(word, lang, activeLevels) {
 }
 
 export async function quizAudioToEn(word, lang, activeLevels) {
-  const distractors = await getAudioDistractorsForWord(word, 3, activeLevels);
-  const options = shuffleOptions(
-    word.word,
-    distractors.map((d) => d.word)
-  );
+  const options = await choiceOptions(word, activeLevels, undefined, true);
   return quizSpec("quiz-choice", {
-    prompt: "🔊",
+    prompt: i18n.t("quizType.audio-to-en"),
     options: JSON.stringify(options),
     "correct-index": String(options.indexOf(word.word)),
-    "audio-url": word.audio?.us_mp3 || "",
+    "audio-url": quizAudioUrl(word),
     "word-type": word.type || "",
   });
 }
@@ -238,11 +154,11 @@ export async function quizAudioToEn(word, lang, activeLevels) {
 export async function quizTileL1En(word, lang, mode = "l1") {
   const extra = Math.min(4, Math.max(2, Math.floor(word.word.length / 4)));
   return quizSpec("quiz-letters", {
-    prompt: mode === "audio" ? "🔊 Собери слово" : getTranslation(word, lang),
+    prompt: mode === "audio" ? i18n.t("quizType.tile-audio-en") : getTranslation(word, lang),
     target: word.word,
     extra: String(extra),
     "word-type": word.type || "",
-    ...(mode === "audio" ? { "audio-url": word.audio?.us_mp3 || "" } : {}),
+    ...(mode === "audio" ? { "audio-url": quizAudioUrl(word) } : {}),
   });
 }
 
@@ -260,9 +176,9 @@ export async function quizTypeIn(word, lang) {
 
 export async function quizAudioTypeIn(word, lang) {
   return quizSpec("quiz-input", {
-    prompt: "🔊",
+    prompt: i18n.t("quizType.audio-type-in"),
     target: word.word,
-    "audio-url": word.audio?.us_mp3 || "",
+    "audio-url": quizAudioUrl(word),
     "word-type": word.type || "",
   });
 }
@@ -279,6 +195,7 @@ export async function quizCloze(word, lang) {
   return quizSpec("quiz-cloze", {
     sentence: masked,
     translation,
+    target: word.word,
     "word-type": word.type || "",
   });
 }
@@ -292,11 +209,7 @@ export async function quizClozeChoice(word, lang, activeLevels) {
   const masked = sentence.replace(regex, "___");
   if (masked === sentence) return quizEnToL1(word, lang, activeLevels);
   const translation = example[lang] || example.ru || "";
-  const distractors = await getDistractorsForWord(word, 3, activeLevels);
-  const options = shuffleOptions(
-    word.word,
-    distractors.map((d) => d.word)
-  );
+  const options = await choiceOptions(word, activeLevels);
   return quizSpec("quiz-cloze", {
     sentence: masked,
     translation,

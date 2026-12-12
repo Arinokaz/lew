@@ -27,6 +27,7 @@ import {
   DAY_MS,
 } from "../docs/src/services/srs.js";
 import db from "../docs/src/services/db.js";
+import { todayKey } from "../docs/src/services/date.js";
 
 const fresh = () => createProgress(1);
 
@@ -161,7 +162,7 @@ describe("recordQuizResult — new word lifecycle", () => {
     assert.equal(p.points, 20);
     assert.equal(p.accumulatedToday, 20, "cap stays at 20 to prevent same-day double stage-up");
     assert.equal(p.pointsAtIntervalStart, 20);
-    assert.equal(p.lastTouchedDate, new Date().toISOString().slice(0, 10));
+    assert.equal(p.lastTouchedDate, todayKey());
     assert.equal(lastResult.event, "stage-up");
   });
 
@@ -210,7 +211,7 @@ describe("recordQuizResult — active phase (stages 1-4)", () => {
   });
 
   async function makeActive(wordId, points) {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayKey();
     await db.progress.put({
       wordId,
       EF: 2.5,
@@ -322,7 +323,7 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
       pointsAtIntervalStart: 100,
       accumulatedToday: 0,
       wrongToday: 0,
-      lastTouchedDate: new Date().toISOString().slice(0, 10),
+      lastTouchedDate: todayKey(),
     });
   }
 
@@ -337,7 +338,8 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
   test("subsequent corrects follow SM-2 progression", async () => {
     await makeMastered(20);
     await recordQuizResult(20, "en-to-l1", true);
-    await recordQuizResult(20, "en-to-l1", true);
+    const second = await recordQuizResult(20, "en-to-l1", true);
+    assert.equal(second.progress.interval, 150);
     const r = await recordQuizResult(20, "en-to-l1", true);
     assert.ok(r.progress.interval >= 6);
   });
@@ -347,6 +349,7 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
     const r = await recordQuizResult(21, "en-to-l1", false);
     assert.equal(r.progress.points, 80);
     assert.equal(r.event, "reset-to-active");
+    assert.equal(r.progress.successCount, 5);
     assert.equal(r.progress.interval, 0);
     assert.equal(r.progress.repetition, 0);
     assert.equal(r.progress.EF, 2.5);
@@ -363,6 +366,13 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
 });
 
 describe("stage progression lifecycle (integration)", () => {
+  test("stats receive the earned delta, including partial and frozen caps", async () => {
+    const id = 710;
+    await db.progress.put(createProgress(id));
+    assert.equal((await recordQuizResult(id, "en-to-l1", true)).pointsEarned, 5);
+    assert.equal((await recordQuizResult(id, "type-in", true)).pointsEarned, 15);
+    assert.equal((await recordQuizResult(id, "type-in", true)).pointsEarned, 0);
+  });
   beforeEach(async () => {
     await db.delete();
     await db.open();
@@ -470,7 +480,7 @@ describe("recordQuizResult — cap-reached and stage-up edge cases", () => {
       pointsAtIntervalStart: 60,
       accumulatedToday: 5,
       wrongToday: 2,
-      lastTouchedDate: new Date().toISOString().slice(0, 10),
+      lastTouchedDate: todayKey(),
     });
     await recordQuizResult(43, "en-to-l1", false);
     const r = await db.progress.get(43);
@@ -651,7 +661,7 @@ describe("getNewWordPool — strict CEFR ordering", () => {
     for (let i = 100; i <= 150; i++) words.push(makeWord(i, "C1"));
     await db.words.bulkPut(words);
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayKey();
     await db.progress.bulkPut([
       { wordId: 1, points: 10, lastTouchedDate: today, accumulatedToday: 0 },
       { wordId: 2, points: 15, lastTouchedDate: today, accumulatedToday: 0 },
@@ -726,6 +736,17 @@ describe("getDebtByLevel", () => {
     const { getDebtByLevel } = await import("../docs/src/services/srs.js");
     const debt = await getDebtByLevel(["A1"]);
     assert.equal(debt.total, 0);
+  });
+
+  test("scheduled long-term review is due until recall, not just preview", async () => {
+    const { getDueSession } = await import("../docs/src/services/srs.js");
+    const options = { includeMastered: true };
+    await db.words.put(makeWord(1, "A1"));
+    await db.progress.put({ ...createProgress(1), points: 100, interval: 60, nextReview: Date.now() - 1 });
+    await recordQuizResult(1, "preview", true);
+    assert.equal((await getDueSession(["A1"], 5, options)).length, 1);
+    await recordQuizResult(1, "en-to-l1", true);
+    assert.equal((await getDueSession(["A1"], 5, options)).length, 0);
   });
 
   test("ignores words with nextReview in the future", async () => {
@@ -811,7 +832,7 @@ describe("getDailyLearnPool — fixed-for-day snapshot", () => {
       firstIds.map((id) => ({
         wordId: id,
         points: 100,
-        lastTouchedDate: new Date().toISOString().slice(0, 10),
+        lastTouchedDate: todayKey(),
         accumulatedToday: 20,
       }))
     );
@@ -829,6 +850,13 @@ describe("getDailyLearnPool — fixed-for-day snapshot", () => {
     const { getDailyLearnPool } = await import("../docs/src/services/srs.js");
     const pool = await getDailyLearnPool(["A1"], 15);
     assert.equal(pool.length, 0);
+  });
+
+  test("an inactive level does not survive in today's learn pool", async () => {
+    await db.words.bulkPut([makeWord(1, "A1"), makeWord(2, "B1")]);
+    const { getDailyLearnPool } = await import("../docs/src/services/srs.js");
+    await getDailyLearnPool(["A1"], 1);
+    assert.equal((await getDailyLearnPool(["B1"], 1))[0].id, 2);
   });
 
   test("changing dailyNorm mid-day regenerates snapshot with new size", async () => {
@@ -855,7 +883,7 @@ describe("getDailyLearnPool — fixed-for-day snapshot", () => {
     for (let i = 1; i <= 20; i++) words.push(makeWord(i, "A1"));
     await db.words.bulkPut(words);
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayKey();
     localStorage.setItem(`lew.learnDailyPool.${today}`, JSON.stringify([1, 2, 3, 4, 5]));
 
     const { getDailyLearnPool } = await import("../docs/src/services/srs.js");

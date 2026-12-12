@@ -69,15 +69,13 @@ class AudioPlayer extends HTMLElement {
   }
 
   _refresh() {
-    const accent = settings.get("accent");
     const usUrl = this.getAttribute("data-us") || "";
     const ukUrl = this.getAttribute("data-uk") || "";
-    this._currentUrl = accent === "us" ? usUrl : ukUrl;
-    this._altUrl = accent === "us" ? ukUrl : usUrl;
+    this._urls = { us: usUrl || ukUrl, uk: ukUrl || usUrl };
   }
 
   play(accent) {
-    const url = accent === "uk" ? this._altUrl : this._currentUrl;
+    const url = this._urls[accent];
     if (!url) return;
     import("../services/audio.js").then(({ playAudioUrl }) => playAudioUrl(url)).catch(() => {});
   }

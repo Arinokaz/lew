@@ -1,3 +1,5 @@
+import { escapeHtml } from "../utils/html.js";
+
 class StatTile extends HTMLElement {
   static get observedAttributes() {
     return ["value", "label", "info", "detail"];
@@ -31,7 +33,7 @@ class StatTile extends HTMLElement {
     if (!info) return;
     const detail = this.getAttribute("detail") || "";
     const { openInfoDialog } = await import("./dialog.js");
-    const html = detail ? `<p>${info}</p><p class="text-muted">${detail}</p>` : `<p>${info}</p>`;
+    const html = `<p>${escapeHtml(info)}</p>${detail ? `<p class="text-muted">${escapeHtml(detail)}</p>` : ""}`;
     openInfoDialog({
       title: this.getAttribute("label") || "",
       html,
@@ -50,8 +52,8 @@ class StatTile extends HTMLElement {
     }
     this.innerHTML = `
       <div class="stat-tile${info ? " stat-tile--clickable" : ""}">
-        <div class="stat-tile__value" aria-hidden="true">${value}</div>
-        <div class="stat-tile__label" aria-hidden="true">${label}</div>
+        <div class="stat-tile__value" aria-hidden="true">${escapeHtml(value)}</div>
+        <div class="stat-tile__label" aria-hidden="true">${escapeHtml(label)}</div>
         ${info ? '<div class="stat-tile__hint" aria-hidden="true">ⓘ</div>' : ""}
       </div>
     `;

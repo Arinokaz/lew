@@ -117,6 +117,7 @@ attributeChangedCallback(name) {
     if (this._hasAudio()) {
       this._installKeyHandler((e) => {
         if (this._answered) return;
+        if (e.target === this._input) return;
         if (e.key === "a" || e.key === "A" || e.key === "ф" || e.key === "Ф") {
           e.preventDefault();
           this._playAudio();

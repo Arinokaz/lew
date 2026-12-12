@@ -3,7 +3,7 @@ import { escapeHtml, escapeAttr } from "../utils/html.js";
 
 class WordCard extends HTMLElement {
   static get observedAttributes() {
-    return ["word-data", "show-translation", "expanded", "data-points"];
+    return ["word-data", "lang", "show-translation", "expanded", "data-points"];
   }
 
   connectedCallback() {
@@ -36,14 +36,20 @@ class WordCard extends HTMLElement {
     if (next) this.setAttribute("expanded", "");
     else this.removeAttribute("expanded");
     this.setAttribute("aria-expanded", String(next));
+    if (next) this.dispatchEvent(new CustomEvent("lew:word-open", { bubbles: true }));
   }
 
   attributeChangedCallback(name) {
-    if (name === "word-data" || name === "show-translation" || name === "data-points") {
-      this._render();
-    } else if (name === "expanded") {
-      this._render();
+    if (!this.isConnected) return;
+    if (name === "expanded") {
+      const expanded = this.hasAttribute("expanded");
+      this.setAttribute("aria-expanded", String(expanded));
+      const details = this.querySelector(".word-card__details");
+      if (details) details.hidden = !expanded;
+      this.querySelector(".word-card__expand")?.setAttribute("aria-expanded", String(expanded));
+      return;
     }
+    this._render();
   }
 
   _render() {
@@ -75,7 +81,7 @@ class WordCard extends HTMLElement {
       <div class="word-card">
         <div class="word-card__top">
           <div class="word-card__head-block">
-            <div class="word-card__headword">${escapeHtml(word.word)}</div>
+            <div class="word-card__headword" lang="en">${escapeHtml(word.word)}</div>
             <div class="word-card__meta">
               ${word.type ? `<span class="word-card__type">${escapeHtml(word.type)}</span>` : ""}
               ${word.level ? `<span class="word-card__level">${escapeHtml(word.level)}</span>` : ""}
@@ -87,7 +93,7 @@ class WordCard extends HTMLElement {
               data-us="${escapeAttr(word.audio?.us_mp3 || "")}"
               data-uk="${escapeAttr(word.audio?.uk_mp3 || "")}"
             ></audio-player>
-            <button class="word-card__expand" type="button" aria-label="${i18n.t("wordCard.toggleDetails")}" aria-expanded="${String(isExpanded)}">
+            <button class="word-card__expand" type="button" aria-label="${escapeAttr(i18n.t("wordCard.toggleDetails"))}: ${escapeAttr(word.word)}" aria-expanded="${String(isExpanded)}">
               <lew-icon name="arrowRight" size="20"></lew-icon>
             </button>
           </div>

@@ -1,10 +1,11 @@
 import * as i18n from "./services/i18n.js";
 import { escapeHtml } from "./utils/html.js";
 import { pointsForQuizType, PREVIEW_QUIZ_TYPE } from "./services/srs.js";
+import * as storage from "./services/storage.js";
 
-const DIFFICULTY_FROM_POINTS = (pts) => (pts <= 5 ? 1 : pts <= 10 ? 2 : 3);
-
-export function renderQuizSelector({ items, poolSize, onSelect, prefix = "", withPreview = false }) {
+export function renderQuizSelector({ items, poolSize, prefix = "", withPreview = false }) {
+  const previous = storage.getString(`exercise.${prefix}`);
+  const quickType = items.includes(previous) ? previous : items[0];
   const previewCta = withPreview
     ? `<button class="quiz-selector__preview" data-type="${PREVIEW_QUIZ_TYPE}" type="button" aria-label="${escapeHtml(i18n.t("quiz.previewCta"))}">
         <span class="quiz-selector__preview-icon"><lew-icon name="dictionary" size="22"></lew-icon></span>
@@ -15,33 +16,43 @@ export function renderQuizSelector({ items, poolSize, onSelect, prefix = "", wit
         <span class="quiz-selector__preview-pts">+${pointsForQuizType(PREVIEW_QUIZ_TYPE)}</span>
       </button>`
     : "";
+  const exercises = [
+    { points: 5, label: "chooseAnswer" },
+    { points: 10, label: "buildAnswer" },
+    { points: 20, label: "writeAnswer" },
+  ].map(({ points, label }) => {
+    const types = items.filter((type) => pointsForQuizType(type) === points);
+    if (!types.length) return "";
+    return `
+      <section class="exercise-group" aria-labelledby="group-${label}">
+        <div class="exercise-group__head">
+          <h2 id="group-${label}">${escapeHtml(i18n.t(`quiz.${label}`))}</h2>
+          <span>${escapeHtml(i18n.t("quiz.pointsPerAnswer", { points }))}</span>
+        </div>
+        <div class="quiz-selector">
+          ${types.map((type) => `
+            <button class="btn quiz-selector__btn" data-type="${type}" type="button">
+              <span class="quiz-selector__title">${escapeHtml(i18n.t(`quizType.${type}`))}</span>
+              <lew-icon name="arrowRight" size="16"></lew-icon>
+            </button>`).join("")}
+        </div>
+      </section>`;
+  }).join("");
   return `
-    <h1 class="page__title">${escapeHtml(i18n.t(`${prefix}.title`))}</h1>
-    <p class="text-muted">${escapeHtml(i18n.t(`${prefix}.chooseQuiz`, { count: poolSize }))}</p>
-    ${previewCta}
-    <div class="quiz-selector" role="group" aria-label="${escapeHtml(i18n.t("quiz.chooseType"))}">
-      ${items
-        .map((type) => {
-          const pts = pointsForQuizType(type);
-          const dots = DIFFICULTY_FROM_POINTS(pts);
-          const label = i18n.t(`quizType.${type}`);
-          return `
-            <button class="btn quiz-selector__btn" data-type="${type}" type="button"
-              aria-label="${escapeHtml(label)}, ${escapeHtml(i18n.t("quiz.difficultyLevel", { dots }))}">
-              <span class="quiz-selector__head">
-                <span class="quiz-selector__title">${escapeHtml(label)}</span>
-                <span class="quiz-selector__pts">+${pts}</span>
-              </span>
-              <span class="quiz-selector__difficulty" aria-hidden="true">
-                ${Array(dots).fill('<span class="quiz-selector__dot"></span>').join("")}
-                ${Array(3 - dots).fill('<span class="quiz-selector__dot quiz-selector__dot--off"></span>').join("")}
-              </span>
-            </button>
-          `;
-        })
-        .join("")}
+    <h1 class="page__title" data-companion-zone="exercises">${escapeHtml(i18n.t(`${prefix}.title`))}</h1>
+    <p class="page__subtitle">${escapeHtml(i18n.t(`${prefix}.chooseQuiz`, { count: poolSize }))}</p>
+    <div class="exercise-start" data-mode="${escapeHtml(prefix)}">
+      <button class="exercise-start__quick" data-type="${escapeHtml(quickType)}" type="button">
+        <span><small>${i18n.t(previous === quickType ? "quiz.lastExercise" : "quiz.quickStart")}</small>
+        <strong>${escapeHtml(i18n.t(`quizType.${quickType}`))}</strong></span>
+        <lew-icon name="arrowRight" size="24"></lew-icon>
+      </button>
+      ${previewCta}
+      <details class="exercise-start__catalog">
+        <summary>${i18n.t("quiz.allExercises")} <span>${items.length}</span></summary>
+        ${exercises}
+      </details>
     </div>
-    <p class="text-subtle text-center mt-3">${escapeHtml(i18n.t("quiz.difficultyHint"))}</p>
   `;
 }
 
@@ -49,11 +60,8 @@ export function bindQuizSelector(host, onSelect) {
   host.querySelectorAll("[data-type]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const type = btn.getAttribute("data-type");
-      host.querySelectorAll("[data-type]").forEach((b) => {
-        const active = b === btn;
-        b.classList.toggle("quiz-selector__btn--active", active);
-        b.setAttribute("aria-pressed", String(active));
-      });
+      if (type !== PREVIEW_QUIZ_TYPE) storage.set(`exercise.${btn.closest("[data-mode]").dataset.mode}`, type);
+      window.scrollTo({ top: 0, behavior: "instant" });
       onSelect(type);
     });
   });

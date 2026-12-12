@@ -47,24 +47,24 @@ class QuizPreview extends BaseQuizElement {
       <div class="quiz">
         <div class="quiz-preview">
           <div class="quiz-preview__head">
-            <div class="quiz-preview__headword">${escapeHtml(word.word)}</div>
+            <div class="quiz-preview__headword" lang="en">${escapeHtml(word.word)}</div>
             <div class="quiz-preview__meta">
               ${word.type ? `<span class="quiz-preview__type">${escapeHtml(word.type)}</span>` : ""}
               ${word.level ? `<span class="quiz-preview__level">${escapeHtml(word.level)}</span>` : ""}
               <span class="quiz-preview__phonetic">${escapeHtml(word.phonetics?.us || "")}</span>
             </div>
           </div>
+          <div class="quiz-preview__translation">${escapeHtml(translation)}</div>
           <div class="quiz-preview__audio">
             <audio-player
               data-us="${escapeAttr(word.audio?.us_mp3 || "")}"
               data-uk="${escapeAttr(word.audio?.uk_mp3 || "")}"
             ></audio-player>
           </div>
-          <div class="quiz-preview__translation">${escapeHtml(translation)}</div>
           ${
             example
               ? `<div class="quiz-preview__example">
-                  <div class="quiz-preview__example-en">${escapeHtml(example.en || "")}</div>
+                  <div class="quiz-preview__example-en" lang="en">${escapeHtml(example.en || "")}</div>
                   <div class="quiz-preview__example-tr">${escapeHtml(exampleTranslation)}</div>
                 </div>`
               : ""

@@ -20,6 +20,8 @@ import {
 } from "../docs/src/services/quiz-factory.js";
 import { pointsForQuizType } from "../docs/src/services/srs.js";
 import db from "../docs/src/services/db.js";
+import { todayKey } from "../docs/src/services/date.js";
+import { t } from "../docs/src/services/i18n.js";
 
 function makeWord(overrides = {}) {
   return {
@@ -53,8 +55,8 @@ before(async () => {
     makeWord({ id: 101, word: "mountain2", type: "noun" }),
     makeWord({ id: 102, word: "forest2", type: "noun" }),
     makeWord({ id: 103, word: "ocean2", type: "noun" }),
-  ]);
-  const today = new Date().toISOString().slice(0, 10);
+  ].map(w => ({ ...w, translations: { ru: `перевод ${w.word}` } })));
+  const today = todayKey();
   await db.progress.bulkPut([
     { wordId: 2, points: 60, lastTouchedDate: today, accumulatedToday: 0 },
     { wordId: 3, points: 60, lastTouchedDate: today, accumulatedToday: 0 },
@@ -111,6 +113,7 @@ describe("quiz factory specs return correct tags and attrs", () => {
     assert.equal(spec.tag, "quiz-choice");
     const options = JSON.parse(spec.attrs.options);
     assert.equal(options.length, 4);
+    assert.equal(new Set(options).size, 4);
     assert.ok(options.includes("река"));
     assert.equal(spec.attrs.prompt, "river2");
   });
@@ -128,7 +131,7 @@ describe("quiz factory specs return correct tags and attrs", () => {
     const word = makeWord({ id: 100, word: "river2" });
     const spec = await quizAudioToEn(word, "ru");
     assert.equal(spec.tag, "quiz-choice");
-    assert.equal(spec.attrs.prompt, "🔊");
+    assert.equal(spec.attrs.prompt, t("quizType.audio-to-en"));
     assert.equal(spec.attrs["audio-url"], "https://example/river.mp3");
   });
 
@@ -144,7 +147,7 @@ describe("quiz factory specs return correct tags and attrs", () => {
     const word = makeWord({ id: 100, word: "river2" });
     const spec = await quizAudioTypeIn(word, "ru");
     assert.equal(spec.tag, "quiz-input");
-    assert.equal(spec.attrs.prompt, "🔊");
+    assert.equal(spec.attrs.prompt, t("quizType.audio-type-in"));
     assert.equal(spec.attrs.target, "river2");
     assert.equal(spec.attrs["audio-url"], "https://example/river.mp3");
   });
@@ -154,6 +157,7 @@ describe("quiz factory specs return correct tags and attrs", () => {
     const spec = await quizCloze(word, "ru");
     assert.equal(spec.tag, "quiz-cloze");
     assert.ok(spec.attrs.sentence.includes("___"));
+    assert.equal(spec.attrs.target, "river");
   });
 
   test("quizClozeChoice returns quiz-cloze with options", async () => {
@@ -177,12 +181,17 @@ describe("quiz factory specs return correct tags and attrs", () => {
     const word = makeWord({ id: 100, word: "river2" });
     const spec = await quizTileL1En(word, "ru", "audio");
     assert.equal(spec.tag, "quiz-letters");
-    assert.ok(spec.attrs.prompt.startsWith("🔊"));
+    assert.equal(spec.attrs.prompt, t("quizType.tile-audio-en"));
     assert.equal(spec.attrs["audio-url"], "https://example/river.mp3");
   });
 });
 
 describe("distractor selection — excludes today's pool", () => {
+  test("rare parts of speech still get four distinct answers from the same level", async () => {
+    const word = makeWord({ word: "the", type: "article" });
+    const spec = await quizL1ToEn(word, "ru", ["A1", "A2"]);
+    assert.equal(new Set(JSON.parse(spec.attrs.options)).size, 4);
+  });
   test("does not include words touched today", async () => {
     const word = makeWord({ id: 1, word: "river" });
     for (let i = 0; i < 50; i++) {

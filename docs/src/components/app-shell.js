@@ -2,17 +2,19 @@ import * as router from "../router.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import { escapeHtml } from "../utils/html.js";
+import { setQuizActive } from "../quiz-state.js";
 import "./icon.js";
+import "./companion.js";
 
 const PRIMARY_NAV = [
   { path: "/", icon: "home", key: "home" },
   { path: "/learn", icon: "learn", key: "learn" },
   { path: "/repeat", icon: "repeat", key: "repeat" },
   { path: "/quiz", icon: "quiz", key: "quiz" },
+  { path: "/stats", icon: "stats", key: "stats" },
 ];
 
 const MORE_NAV = [
-  { path: "/stats", icon: "stats", key: "stats" },
   { path: "/dictionary", icon: "dictionary", key: "dictionary" },
   { path: "/settings", icon: "settings", key: "settings" },
 ];
@@ -34,6 +36,22 @@ class AppShell extends HTMLElement {
     this._mounted = true;
     this._renderShell();
     this._setupListeners();
+    window.__appShell = this;
+    this.ready = this._navigateTo(router.currentPath());
+  }
+
+  disconnectedCallback() {
+    this._navToken++;
+    this._unsubscribe?.();
+    document.removeEventListener("click", this._moreDocClickHandler);
+    document.removeEventListener("keydown", this._moreKeyHandler);
+    this._unmountPage?.();
+    this._unmountPage = null;
+    this._mounted = this._moreOpen = false;
+    if (window.__appShell === this) {
+      delete window.__appShell;
+      setQuizActive(false);
+    }
   }
 
   _renderShell() {
@@ -45,8 +63,11 @@ class AppShell extends HTMLElement {
 
     this.innerHTML = `
       <a href="#main" class="skip-link">${i18n.t("a11y.skipLink")}</a>
-      <header class="app-header">
-        <div class="app-header__title" data-i18n="appName">${i18n.t("appName")}</div>
+      <header class="app-header" data-companion-zone="header">
+        <a class="brand" href="/" data-link aria-label="${i18n.t("appName")} — ${i18n.t("nav.home")}">
+          <span class="brand__mark"><lew-icon name="dictionary" size="20"></lew-icon></span>
+          <span class="app-header__title">${i18n.t("appName")}</span>
+        </a>
         <div class="app-header__actions">
           <button class="app-header__more-btn" type="button"
             id="more-toggle"
@@ -62,10 +83,12 @@ class AppShell extends HTMLElement {
       </header>
       <nav class="app-nav app-nav--sidebar" aria-label="${i18n.t("a11y.mainNav")}">
         ${ALL_NAV.map((item) => this._navItemHTML(item, current)).join("")}
+        <div class="companion-bay" data-companion-zone="sidebar"></div>
       </nav>
       <main class="page" id="main" tabindex="-1"></main>
       <nav class="app-nav app-nav--mobile" aria-label="${i18n.t("a11y.mainNav")}">${bottomNavHTML}</nav>
       <toast-stack aria-live="polite"></toast-stack>
+      <lew-companion hidden></lew-companion>
     `;
     this._bindMoreMenu();
     this._highlightActiveNav();
@@ -75,6 +98,7 @@ class AppShell extends HTMLElement {
     i18n.setLang(settings.get("uiLang"));
     const title = this.querySelector(".app-header__title");
     if (title) title.textContent = i18n.t("appName");
+    this.querySelector(".brand").setAttribute("aria-label", `${i18n.t("appName")} — ${i18n.t("nav.home")}`);
     const skipLink = this.querySelector(".skip-link");
     if (skipLink) skipLink.textContent = i18n.t("a11y.skipLink");
     const moreBtn = this.querySelector("#more-toggle");
@@ -136,9 +160,11 @@ class AppShell extends HTMLElement {
   }
 
   _setupListeners() {
-    router.onChange(async (path, opts = {}) => {
+    this._unsubscribe = router.onChange(async (path, opts = {}) => {
       this._closeMoreMenu();
+      const token = this._navToken + 1;
       await this._navigateTo(path);
+      if (token !== this._navToken) return;
       if (opts.restoreScroll && history.state?.scrollY != null) {
         window.scrollTo({ top: history.state.scrollY, behavior: "auto" });
       } else {
@@ -176,7 +202,7 @@ class AppShell extends HTMLElement {
   _focusMain() {
     const main = this.querySelector("#main");
     if (main) {
-      main.focus({ preventScroll: false });
+      main.focus({ preventScroll: true });
     }
   }
 
@@ -187,6 +213,8 @@ class AppShell extends HTMLElement {
 
   async _navigateTo(path) {
     const token = ++this._navToken;
+    this.toggleAttribute("onboarding", path === "/onboarding");
+    this.querySelector(".brand").inert = path === "/onboarding";
 
     if (this._unmountPage) {
       try {
@@ -198,8 +226,12 @@ class AppShell extends HTMLElement {
     }
     if (token !== this._navToken) return;
 
-    const outlet = this.querySelector("#main");
-    if (!outlet) return;
+    const previous = this.querySelector("#main");
+    if (!previous) return;
+    // A slow page may still hold its mount node. Detach it so late writes
+    // cannot replace the next route, even before its cleanup becomes available.
+    const outlet = previous.cloneNode(false);
+    previous.replaceWith(outlet);
 
     outlet.setAttribute("aria-busy", "true");
     outlet.innerHTML = "";
@@ -211,26 +243,23 @@ class AppShell extends HTMLElement {
     if (token !== this._navToken) return;
 
     const finishMount = async () => {
+      if (token !== this._navToken) return;
       outlet.removeAttribute("aria-busy");
       this._highlightActiveNav();
       if (typeof page.mount === "function") {
         try {
-          this._unmountPage = await page.mount(outlet);
+          const cleanup = await page.mount(outlet);
+          if (token === this._navToken) this._unmountPage = cleanup;
+          else cleanup?.();
         } catch (e) {
           console.error("[app-shell] mount error", e);
           outlet.innerHTML = `<div class="empty-state"><div class="empty-state__title">${escapeHtml(i18n.t("common.error"))}</div></div>`;
           this._unmountPage = null;
         }
-        if (token !== this._navToken) {
-          if (this._unmountPage) {
-            try { this._unmountPage(); } catch (e) {}
-            this._unmountPage = null;
-          }
-        }
       }
     };
 
-    if (typeof document.startViewTransition === "function") {
+    if (typeof document.startViewTransition === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       const transition = document.startViewTransition(() => {
         outlet.innerHTML = "";
       });
@@ -293,10 +322,6 @@ customElements.define("app-shell", AppShell);
 export async function bootstrap(outlet) {
   const shell = document.createElement("app-shell");
   outlet.appendChild(shell);
-  await new Promise((resolve) => requestAnimationFrame(resolve));
-  const path = router.currentPath();
-  shell._highlightActiveNav();
-  await shell._navigateTo(path);
-  if (typeof window !== "undefined") window.__appShell = shell;
+  await shell.ready;
   return shell;
 }

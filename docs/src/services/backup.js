@@ -51,6 +51,9 @@ export async function importFromJson(jsonText, opts = {}) {
   }
   if (!data || !data.data) throw new Error("Invalid backup format");
   const { words, progress, stats, achievements } = data.data;
+  if (opts.replace && ![words, progress, stats, achievements].every(Array.isArray)) {
+    throw new Error("Incomplete backup");
+  }
   const counts = {
     words: Array.isArray(words) ? words.length : 0,
     progress: Array.isArray(progress) ? progress.length : 0,
@@ -60,10 +63,12 @@ export async function importFromJson(jsonText, opts = {}) {
   if (opts.replace) {
     await replaceAll({ words, progress, stats, achievements });
   } else {
-    if (Array.isArray(words)) await db.words.bulkPut(words);
-    if (Array.isArray(progress)) await db.progress.bulkPut(progress);
-    if (Array.isArray(stats)) await db.stats.bulkPut(stats);
-    if (Array.isArray(achievements)) await db.achievements.bulkPut(achievements);
+    await db.transaction("rw", [db.words, db.progress, db.stats, db.achievements], async () => {
+      if (Array.isArray(words)) await db.words.bulkPut(words);
+      if (Array.isArray(progress)) await db.progress.bulkPut(progress);
+      if (Array.isArray(stats)) await db.stats.bulkPut(stats);
+      if (Array.isArray(achievements)) await db.achievements.bulkPut(achievements);
+    });
     invalidateCache();
   }
   return counts;

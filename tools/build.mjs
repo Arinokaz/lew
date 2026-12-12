@@ -43,7 +43,7 @@ async function main() {
   });
 
   await build({
-    entryPoints: [`${PUBLIC}/styles/components.css`, `${PUBLIC}/styles/base.css`, `${PUBLIC}/styles/tokens.css`],
+    entryPoints: [`${PUBLIC}/styles/components.css`, `${PUBLIC}/styles/companion.css`, `${PUBLIC}/styles/base.css`, `${PUBLIC}/styles/tokens.css`],
     bundle: true,
     minify: true,
     outdir: `${OUT}/styles`,

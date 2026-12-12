@@ -5,8 +5,6 @@ import { refreshStreakOnVisit } from "./services/streak.js";
 import "./components/toast.js";
 import { toast } from "./components/toast.js";
 
-let refreshing = false;
-
 async function bootstrap() {
   settings.applyTheme();
   i18n.setLang(settings.get("uiLang"));
@@ -51,48 +49,36 @@ async function bootstrap() {
 function registerSW() {
   if (!("serviceWorker" in navigator)) return;
   if (location.protocol !== "http:" && location.protocol !== "https:") return;
-  window.addEventListener("load", () => {
+  const register = () => {
     navigator.serviceWorker
       .register("./service-worker.js")
       .then((reg) => {
         if (!reg) return;
-        if (reg.waiting) {
-          promptUpdate();
-        }
+        if (reg.waiting) promptUpdate(reg);
         reg.addEventListener("updatefound", () => {
           const newWorker = reg.installing;
           if (!newWorker) return;
           newWorker.addEventListener("statechange", () => {
             if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
-              promptUpdate();
+              promptUpdate(reg);
             }
           });
         });
-        navigator.serviceWorker.addEventListener("controllerchange", () => {
-          if (refreshing) return;
-          refreshing = true;
-          location.reload();
-        });
       })
       .catch((e) => console.warn("[SW] registration failed", e));
-  });
+  };
+  if (document.readyState === "complete") register();
+  else window.addEventListener("load", register, { once: true });
 }
 
-function promptUpdate() {
+function promptUpdate(reg) {
   if (!navigator.serviceWorker?.controller) return;
   const reload = () => {
-    navigator.serviceWorker.getRegistration().then((reg) => {
-      reg?.waiting?.postMessage({ type: "SKIP_WAITING" });
-    });
+    if (!reg.waiting) return location.reload();
+    navigator.serviceWorker.addEventListener("controllerchange", () => location.reload(), { once: true });
+    reg.waiting.postMessage({ type: "SKIP_WAITING" });
   };
-  toast(i18n.t("app.swUpdate"), { duration: 999999, kind: "info", id: "sw-update" });
-  setTimeout(() => {
-    const toastEl = document.querySelector(".toast#toast-sw-update") || document.getElementById("sw-update");
-    if (toastEl) {
-      toastEl.classList.add("toast--action");
-      toastEl.addEventListener("click", reload, { once: true });
-    }
-  }, 50);
+  toast(i18n.t("app.swUpdate"), { duration: 0, onClick: reload, id: "sw-update" });
 }
 
 bootstrap().catch((e) => {

@@ -8,12 +8,13 @@ import { openDialog } from "../components/dialog.js";
 import { toastError, toastSuccess } from "../components/toast.js";
 import "../components/toggle.js";
 import "../components/slider.js";
+import { ACTIONS, quickActions } from "../components/companion-actions.js";
 
 export async function mount(outlet) {
   document.title = `LEW — ${i18n.t("settings.title")}`;
   outlet.innerHTML = `
     <div class="settings">
-      <h1 class="page__title">${i18n.t("settings.title")}</h1>
+      <h1 class="page__title" data-companion-zone="settings">${i18n.t("settings.title")}</h1>
 
       <section class="section card">
         <h2 class="section__title">${i18n.t("settings.learningSection")}</h2>
@@ -45,17 +46,28 @@ export async function mount(outlet) {
 
         <div class="setting-row">
           <div class="setting-row__label">${i18n.t("settings.soundEnabled")}</div>
-          <lew-toggle id="ctl-sound" label=""></lew-toggle>
+          <lew-toggle id="ctl-sound" aria-label="${i18n.t("settings.soundEnabled")}"></lew-toggle>
         </div>
 
         <div class="setting-row">
           <div class="setting-row__label">${i18n.t("settings.vibrationEnabled")}</div>
-          <lew-toggle id="ctl-vibrate" label=""></lew-toggle>
+          <lew-toggle id="ctl-vibrate" aria-label="${i18n.t("settings.vibrationEnabled")}"></lew-toggle>
         </div>
       </section>
 
       <section class="section card">
-        <h2 class="section__title">${i18n.t("settings.appearanceSection")}</h2>
+        <h2 class="section__title" data-companion-zone="appearance">${i18n.t("settings.appearanceSection")}</h2>
+        <div class="setting-row">
+          <div class="setting-row__label">${i18n.t("companion.name")}</div>
+          <lew-toggle id="ctl-companion" aria-label="${i18n.t("companion.name")}"></lew-toggle>
+        </div>
+        <fieldset class="companion-shortcuts">
+          <legend>${escapeHtml(i18n.t("companion.shortcuts"))}</legend>
+          <p class="text-muted">${escapeHtml(i18n.t("companion.shortcutsHint"))}</p>
+          <div class="companion-shortcuts__items">${ACTIONS.map(({ id, icon }) =>
+            `<label><input type="checkbox" value="${id}"><lew-icon name="${icon}" size="18"></lew-icon>${escapeHtml(i18n.t(`companion.${id}`))}</label>`
+          ).join("")}</div>
+        </fieldset>
 
         <div class="setting-row">
           <div class="setting-row__label">${i18n.t("settings.languageUI")}</div>
@@ -68,7 +80,7 @@ export async function mount(outlet) {
         </div>
       </section>
 
-      <section class="section card settings-danger">
+      <section class="section card">
         <h2 class="section__title">${i18n.t("settings.dataSection")}</h2>
 
         <div class="setting-row">
@@ -78,10 +90,8 @@ export async function mount(outlet) {
 
         <div class="setting-row">
           <div class="setting-row__label">${i18n.t("settings.importData")}</div>
-          <label class="btn">
-            ${i18n.t("settings.importAction")}
-            <input type="file" id="file-import" accept="application/json" hidden />
-          </label>
+          <button type="button" class="btn btn--secondary" id="btn-import">${i18n.t("settings.importAction")}</button>
+          <input type="file" id="file-import" accept="application/json" hidden />
         </div>
 
         <div class="setting-row">
@@ -217,6 +227,16 @@ function bindControls(outlet) {
   });
 
   const soundT = outlet.querySelector("#ctl-sound");
+  const companion = outlet.querySelector("#ctl-companion");
+  companion.toggleAttribute("checked", settings.get("companionEnabled"));
+  companion.onChange(value => settings.set("companionEnabled", value));
+  const shortcuts = outlet.querySelector(".companion-shortcuts");
+  const inputs = Array.from(shortcuts.querySelectorAll("input"));
+  const selected = quickActions(settings.get("companionQuickActions"));
+  inputs.forEach(input => { input.checked = selected.some(action => action.id === input.value); });
+  shortcuts.addEventListener("change", () => {
+    settings.set("companionQuickActions", inputs.filter(input => input.checked).map(input => input.value));
+  });
   if (settings.get("soundEnabled")) soundT.setAttribute("checked", "");
   soundT.onChange((v) => settings.set("soundEnabled", v));
 
@@ -238,7 +258,8 @@ function bindControls(outlet) {
     settings.set("uiLang", lang);
     i18n.setLang(lang);
     if (typeof window !== "undefined" && window.__appShell) window.__appShell.refresh();
-    router.silentGo(router.currentPath());
+    mount(outlet);
+    outlet.querySelector(`#ctl-ui-lang [data-val="${lang}"]`)?.focus({ preventScroll: true });
   });
 
   const themeCtl = outlet.querySelector("#ctl-theme");
@@ -284,10 +305,12 @@ function bindActions(outlet) {
   });
 
   const fileInput = outlet.querySelector("#file-import");
+  outlet.querySelector("#btn-import").addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
+      if (!(await openDialog({ message: i18n.t("common.restoreConfirm"), danger: true }))) return;
       const text = await file.text();
       const counts = await importFromJson(text, { replace: true });
       toastSuccess(i18n.t("common.importOk", { words: counts.words, progress: counts.progress }));

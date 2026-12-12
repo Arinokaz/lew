@@ -1,6 +1,7 @@
 import db from "./db.js";
 import { getStreak } from "./streak.js";
 import { todayKey } from "./date.js";
+import { normalizeStats } from "./stats.js";
 
 export const ACHIEVEMENTS = [
   { id: "first_word", title: "Первое слово", icon: "🎯", check: (s) => s.totalActivated >= 1 },
@@ -47,7 +48,7 @@ export async function computeStats() {
     const w = wordMap.get(p.wordId);
     if (!w) continue;
     const pts = p.points || 0;
-    if (byLevel[w.level] !== undefined) {
+    if (Object.hasOwn(byLevel, w.level)) {
       if (pts >= 100) {
         byLevel[w.level] += 1;
         totalMastered += 1;
@@ -63,7 +64,7 @@ export async function computeStats() {
     }
   }
 
-  const allStats = await db.stats.toArray();
+  const allStats = (await db.stats.toArray()).map(normalizeStats);
   let totalXP = 0;
   let totalMinutes = 0;
   let totalCorrect = 0;

@@ -2,9 +2,7 @@ import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import { isImported } from "../services/import.js";
 import { computeStats, getAllAchievements } from "../services/achievements.js";
-import { getStreak } from "../services/streak.js";
 import { getLast7DaysStats } from "../services/stats.js";
-import { todayKey } from "../services/date.js";
 import { escapeHtml } from "../utils/html.js";
 import { openInfoDialog } from "../components/dialog.js";
 import "../components/stat-tile.js";
@@ -21,14 +19,11 @@ export async function mount(outlet) {
   outlet.innerHTML = `<div class="stats-page"><div class="empty-state" role="status" aria-live="polite"><div class="spinner" aria-label="${escapeHtml(i18n.t("common.loading"))}"></div></div></div>`;
 
   try {
-    const stats = await computeStats();
-    const weekStats = await getLast7DaysStats();
-    const streak = await getStreak();
-    const achievements = await getAllAchievements();
+    const [stats, weekStats, achievements] = await Promise.all([computeStats(), getLast7DaysStats(), getAllAchievements()]);
 
     outlet.innerHTML = `
       <div class="stats-page">
-        <h1 class="page__title">${escapeHtml(i18n.t("stats.title"))}</h1>
+        <h1 class="page__title" data-companion-zone="stats">${escapeHtml(i18n.t("stats.title"))}</h1>
 
         <section class="section">
           <div class="dashboard__stats">
@@ -56,7 +51,7 @@ export async function mount(outlet) {
         </section>
 
         <section class="section card">
-          <h2 class="section__title">${escapeHtml(i18n.t("stats.accuracyTitle"))}</h2>
+          <h2 class="section__title" data-companion-zone="accuracy">${escapeHtml(i18n.t("stats.accuracyTitle"))}</h2>
           <div class="week-chart-legend" id="week-chart-legend"></div>
           <div id="week-chart"></div>
         </section>
@@ -73,7 +68,7 @@ export async function mount(outlet) {
         </section>
 
         <section class="section card">
-          <h2 class="section__title">${escapeHtml(i18n.t("stats.achievementsTitle"))} (${achievements.filter((a) => a.unlocked).length}/${achievements.length})</h2>
+          <h2 class="section__title" data-companion-zone="achievements">${escapeHtml(i18n.t("stats.achievementsTitle"))} (${achievements.filter((a) => a.unlocked).length}/${achievements.length})</h2>
           <div class="achievements-grid">${renderAchievements(achievements)}</div>
         </section>
       </div>
@@ -140,14 +135,15 @@ function renderWeekChart(host, week) {
   host.innerHTML = `
     <div class="week-chart">
       ${week
-        .map((d) => {
+        .map((d, index) => {
           const correct = d?.correct || 0;
           const wrong = d?.wrong || 0;
           const total = correct + wrong;
-          const correctH = total === 0 ? 4 : Math.max(6, (correct / max) * 100);
-          const wrongH = total === 0 ? 0 : Math.max(6, (wrong / max) * 100);
-          const dayIndex = d?.date ? new Date(d.date + "T00:00:00").getDay() : null;
-          const label = dayIndex == null ? "" : labels[(dayIndex + 6) % 7];
+          const correctH = (correct / max) * 100;
+          const wrongH = (wrong / max) * 100;
+          const day = new Date();
+          day.setDate(day.getDate() - (week.length - 1 - index));
+          const label = labels[(day.getDay() + 6) % 7];
           if (total === 0) {
             return `
               <div class="day-col">
@@ -162,8 +158,8 @@ function renderWeekChart(host, week) {
           return `
             <div class="day-col">
               <div class="day-bars">
-                <div class="day-bar day-bar--correct" style="height:${correctH}%" title="${correct} ✓"></div>
-                <div class="day-bar day-bar--wrong" style="height:${wrongH}%" title="${wrong} ✗"></div>
+                ${correct ? `<div class="day-bar day-bar--correct" style="height:${correctH}%" title="${correct} ✓"></div>` : ""}
+                ${wrong ? `<div class="day-bar day-bar--wrong" style="height:${wrongH}%" title="${wrong} ✗"></div>` : ""}
               </div>
               <div class="day-label">${escapeHtml(label)}</div>
               <div class="day-total" title="${correct} ✓ + ${wrong} ✗">${total}</div>

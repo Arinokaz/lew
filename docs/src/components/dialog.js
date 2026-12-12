@@ -17,7 +17,9 @@ export function openDialog({
   cancelLabel,
   danger,
   richContent,
+  signal,
 } = {}) {
+  if (signal?.aborted) return Promise.resolve(false);
   const host = ensureHost();
   return new Promise((resolve) => {
     if (_active) {
@@ -33,7 +35,7 @@ export function openDialog({
       : `<button type="button" class="btn lew-dialog__btn--cancel" data-action="cancel">${escapeHtml(cancelText)}</button>
          <button type="button" class="btn ${danger ? "lew-dialog__btn--danger" : "btn--primary"}" data-action="confirm">${escapeHtml(confirmText)}</button>`;
     node.innerHTML = `
-      <div class="lew-dialog ${richContent ? "lew-dialog--rich" : ""}" role="dialog" aria-modal="true" aria-labelledby="lew-dialog-title" aria-describedby="lew-dialog-msg">
+      <div class="lew-dialog ${richContent ? "lew-dialog--rich" : ""}" role="dialog" aria-modal="true" aria-labelledby="${title ? "lew-dialog-title" : "lew-dialog-msg"}" aria-describedby="lew-dialog-msg">
         ${title ? `<div class="lew-dialog__title" id="lew-dialog-title">${escapeHtml(title)}</div>` : ""}
         <div class="lew-dialog__message" id="lew-dialog-msg">${richContent || escapeHtml(message || "")}</div>
         <div class="lew-dialog__actions">${actionsHtml}</div>
@@ -41,7 +43,7 @@ export function openDialog({
     `;
 
     const previouslyFocused = document.activeElement;
-    const focusable = () => node.querySelectorAll("button:not([disabled]), [tabindex]:not([tabindex='-1'])");
+    const focusable = () => node.querySelectorAll("button:not([disabled]), summary, [tabindex]:not([tabindex='-1'])");
 
     function trapFocus(e) {
       if (e.key !== "Tab") return;
@@ -67,15 +69,19 @@ export function openDialog({
       }
     }
 
+    let closing = false;
     function close(result) {
+      if (closing) return;
+      closing = true;
+      signal?.removeEventListener("abort", cancel);
       node.removeEventListener("keydown", onKeydown);
       const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
       const cleanup = () => {
         if (node.parentNode) node.parentNode.removeChild(node);
-        if (previouslyFocused && typeof previouslyFocused.focus === "function") {
-          previouslyFocused.focus({ preventScroll: true });
+        if (_active?._close === close) {
+          _active = null;
+          if (previouslyFocused?.isConnected) previouslyFocused.focus?.({ preventScroll: true });
         }
-        _active = null;
         resolve(result);
       };
       if (reduceMotion) cleanup();
@@ -92,6 +98,8 @@ export function openDialog({
     function onBackdrop(e) {
       if (e.target === node) close(false);
     }
+    const cancel = () => close(false);
+    signal?.addEventListener("abort", cancel, { once: true });
 
     node.querySelectorAll("[data-action]").forEach((b) =>
       b.addEventListener("click", onClick)
@@ -100,7 +108,7 @@ export function openDialog({
     node.addEventListener("keydown", onKeydown);
 
     host.appendChild(node);
-    const focusTarget = richContent
+    const focusTarget = richContent || danger
       ? node.querySelector("[data-action='cancel']")
       : (node.querySelector("[data-action='confirm']") || node.querySelector("[data-action]"));
     if (focusTarget) focusTarget.focus();
@@ -108,10 +116,11 @@ export function openDialog({
   });
 }
 
-export function openInfoDialog({ title, html }) {
+export function openInfoDialog({ title, html, signal }) {
   return openDialog({
     title,
     richContent: html,
+    signal,
     cancelLabel: i18n.t("common.close"),
   });
 }

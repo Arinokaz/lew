@@ -29,9 +29,8 @@ export async function getDailyLearnPool(activeLevels, dailyNorm) {
 
   const snapshot = loadDailySnapshot(storageKey);
   if (snapshot && snapshot.quota === quota) {
-    const words = await db.words.where("id").anyOf(snapshot.ids).toArray();
-    const wordById = new Map(words.map((w) => [w.id, w]));
-    return snapshot.ids.map((id) => wordById.get(id)).filter(Boolean);
+    const words = await db.words.bulkGet(snapshot.ids);
+    if (words.length && words.every(word => word && activeLevels.includes(word.level))) return words;
   }
 
   const fresh = await getNewWordPool(activeLevels, quota);
@@ -161,7 +160,7 @@ export function sm2(progress, q) {
 
   if (q >= 3) {
     if (card.repetition === 0) card.interval = 1;
-    else if (card.repetition === 1) card.interval = 6;
+    else if (card.repetition === 1 && card.interval <= 1) card.interval = 6;
     else card.interval = Math.max(1, Math.round(card.interval * card.EF));
     card.repetition += 1;
     card.successCount += 1;
@@ -243,7 +242,6 @@ function applyMastered(progress, correct) {
   progress.EF = DEFAULT_EF;
   progress.interval = 0;
   progress.repetition = 0;
-  progress.successCount += 1;
   progress.failCount += 1;
   progress.lastReview = Date.now();
   progress.nextReview = Date.now() + DAY_MS;
@@ -329,25 +327,27 @@ export async function recordQuizResult(wordId, quizType, correct) {
     const existing = await db.progress.get(wordId);
     const raw = existing || createProgress(wordId);
     const progress = normalizeProgress(raw);
+    const previousDaily = progress.accumulatedToday;
     let event;
     if (isMastered(progress)) {
-      event = applyMastered(progress, correct);
+      event = quizType === PREVIEW_QUIZ_TYPE ? "progress" : applyMastered(progress, correct);
     } else {
       event = applyActive(progress, quizType, correct);
     }
     await db.progress.put(progress);
     invalidateCache("progress");
-    return { progress, event };
+    const pointsEarned = Math.max(0, progress.accumulatedToday - previousDaily);
+    return { progress, event, pointsEarned };
   });
 }
 
-export async function getDueProgress(limit = 200) {
+export async function getDueProgress(limit = 200, { includeMastered = false } = {}) {
   const now = Date.now();
   const progresses = await db.progress.toArray();
   const due = progresses.filter(
     (p) =>
       safeInt(p.points, 0) > 0 &&
-      safeInt(p.points, 0) < MAX_POINTS &&
+      (includeMastered || safeInt(p.points, 0) < MAX_POINTS) &&
       safeInt(p.nextReview, 0) <= now
   );
   due.sort((a, b) => a.nextReview - b.nextReview);
@@ -365,21 +365,13 @@ export function getCurrentLevel(activeLevels, masteredByLevel) {
   return ordered[ordered.length - 1];
 }
 
-export async function getDebtByLevel(activeLevels) {
-  const now = Date.now();
-  const [progresses, words] = await Promise.all([
-    db.progress.toArray(),
-    db.words.toArray(),
-  ]);
-  const wordById = new Map(words.map((w) => [w.id, w]));
+export async function getDebtByLevel(activeLevels, options) {
+  const progresses = await getDueProgress(Infinity, options);
+  const words = await db.words.bulkGet(progresses.map(p => p.wordId));
   const debtByLevel = {};
   for (const lvl of CEFR_LEVELS) debtByLevel[lvl] = 0;
   let total = 0;
-  for (const p of progresses) {
-    const pts = safeInt(p.points, 0);
-    if (pts <= 0 || pts >= MAX_POINTS) continue;
-    if (safeInt(p.nextReview, 0) > now) continue;
-    const w = wordById.get(p.wordId);
+  for (const w of words) {
     if (!w || !activeLevels.includes(w.level)) continue;
     debtByLevel[w.level] = (debtByLevel[w.level] || 0) + 1;
     total += 1;
@@ -435,11 +427,11 @@ export async function getNewWordPool(activeLevels, dailyNorm) {
   return pool;
 }
 
-export async function getDueSession(activeLevels, sessionSize) {
+export async function getDueSession(activeLevels, sessionSize, options) {
   const size = Math.max(0, safeInt(sessionSize, 0));
-  const due = await getDueProgress(500);
+  const due = await getDueProgress(Infinity, options);
   if (due.length === 0) return [];
-  const words = await db.words.toArray();
+  const words = (await db.words.bulkGet(due.map(p => p.wordId))).filter(Boolean);
   const wordsById = new Map(words.map((w) => [w.id, w]));
   const filtered = due
     .filter((p) => {

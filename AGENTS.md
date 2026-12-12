@@ -729,6 +729,8 @@ The detailed requirements are in `SPEC.md` (Russian). This `AGENTS.md` is the du
 
 ## 17. Quick Reference Card
 
+The optional offline `<lew-companion>` uses named landing zones and an action registry. See [COMPANION.md](COMPANION.md) for the placement map, interactions, settings, and extension instructions. Its actions never record learning progress.
+
 ```
 Dataset:  5948 words, 6.87 MB, 5 CEFR levels (A1–C1)
 Stack:    Pure JS + Web Components + Dexie + node --test
