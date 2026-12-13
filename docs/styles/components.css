@@ -624,6 +624,11 @@ quiz-choice {
   margin-top: var(--space-3);
 }
 
+.quiz__audio-status:not(:empty) {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
 .quiz__options {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1053,8 +1058,8 @@ lew-dialog {
 }
 
 .lew-dialog__btn--danger {
-  background: var(--color-error);
-  color: var(--color-primary-fg);
+  background: var(--color-danger-button);
+  color: var(--color-danger-button-fg);
 }
 
 .lew-dialog__btn--danger:hover:not(:disabled) {
@@ -1461,7 +1466,7 @@ app-shell[onboarding] .page { width: 100%; margin-inline: auto; padding-bottom: 
   gap: var(--space-4);
 }
 
-.practice-form > :nth-child(n+3) {
+.practice-form > :not(.dictionary__field) {
   grid-column: 1 / -1;
 }
 

@@ -149,6 +149,73 @@ describe("smoke test — components and pages", () => {
     assert.deepEqual(s.get("activeLevels"), ["A1", "A2", "B1", "B2", "C1"]);
   });
 
+  test("the result's paper saves the daily postcard and becomes an envelope only once", async () => {
+    const { showSessionResult } = await import("../docs/src/components/session-result.js");
+    const { postcards, savePostcard } = await import("../docs/src/services/companion-memory.js");
+    const outlet = document.createElement("main");
+    document.body.append(outlet);
+    try {
+      await savePostcard(456, "2000-01-01");
+      const answers = [{ correct: true, word: { id: 123, word: "apple", type: "noun", translations: { ru: "яблоко" } } }];
+      showSessionResult(outlet, answers, 0);
+      const paper = outlet.querySelector(".companion-postcard-token");
+      const postcard = outlet.querySelector("#lesson-postcard");
+      assert.equal(paper.getAttribute("aria-expanded"), "false");
+      assert.equal(postcard.hidden, true);
+      assert.equal(paper.textContent.trim(), "A");
+      assert.deepEqual(postcards().map(card => card.id), [456]);
+      paper.click();
+      paper.click();
+      await Promise.resolve();
+      assert.equal(paper.getAttribute("aria-expanded"), "true");
+      assert.equal(paper.disabled, true);
+      assert.equal(postcard.hidden, false);
+      assert.equal(document.activeElement, postcard);
+      assert.equal(postcard.querySelector("strong").textContent, "apple");
+      assert.deepEqual(postcards().map(card => card.id), [456, 123]);
+      showSessionResult(outlet, answers, 0);
+      assert.equal(outlet.querySelector(".companion-postcard-token"), null);
+    } finally {
+      localStorage.removeItem("lew.companionPostcards");
+      outlet.remove();
+    }
+  });
+
+  test("visual styles are named in every language and persist independently of color mode", async () => {
+    const settings = await import("../docs/src/services/settings.js");
+    const i18n = await import("../docs/src/services/i18n.js");
+    const { mount } = await import("../docs/src/pages/settings.js");
+    const root = document.createElement("main");
+    document.body.append(root);
+    const previousLang = i18n.getLang();
+    try {
+      settings.set("theme", "dark");
+      settings.set("visualStyle", settings.VISUAL_STYLES.at(-1));
+      for (const lang of settings.UI_LANGS) {
+        i18n.setLang(lang);
+        await mount(root);
+        const radios = [...root.querySelectorAll('input[name="visual-style"]')];
+        assert.deepEqual(radios.map(radio => radio.value), settings.VISUAL_STYLES);
+        for (const radio of radios) {
+          assert.ok(!radio.labels[0].textContent.includes("settings.styles."));
+          radio.click();
+          assert.equal(document.documentElement.dataset.visualStyle, radio.value);
+          assert.equal(document.documentElement.dataset.theme, "dark");
+          assert.equal(JSON.parse(localStorage.getItem("lew.visualStyle")), radio.value);
+        }
+      }
+      settings.set("theme", "auto");
+      assert.equal(document.documentElement.dataset.theme, undefined);
+      assert.equal(settings.get("visualStyle"), settings.VISUAL_STYLES.at(-1));
+      settings.set("visualStyle", "retired-style");
+      assert.equal(settings.get("visualStyle"), "classic");
+    } finally {
+      root.remove();
+      settings.reset();
+      i18n.setLang(previousLang);
+    }
+  });
+
   test("i18n module provides translations for all 3 langs", async () => {
     const i = await import("../docs/src/services/i18n.js");
     i.setLang("ru");
@@ -179,7 +246,7 @@ describe("smoke test — components and pages", () => {
     assert.equal(document.body.dataset.quizActive, undefined);
   });
 
-  test("quiz-choice fires onAnswer callback after click", async () => {
+  test("quiz-choice saves immediately and advances after correct feedback", async () => {
     await import("../docs/src/components/quiz-choice.js");
     const q = document.createElement("quiz-choice");
     q.setAttribute("prompt", "test");
@@ -188,18 +255,22 @@ describe("smoke test — components and pages", () => {
     document.body.appendChild(q);
 
     let called = 0;
+    let advanced = 0;
     let lastCorrect = null;
     q.setOnAnswer(({ correct }) => {
       called += 1;
       lastCorrect = correct;
-    });
+    }, () => { advanced += 1; });
 
     const optBtn = q.querySelectorAll(".quiz__option")[0];
     optBtn.click();
-    assert.equal(called, 0, "answer should not fire synchronously");
+    assert.equal(called, 1, "record the answer immediately");
+    assert.equal(advanced, 0, "keep the correct feedback visible");
     await new Promise((r) => setTimeout(r, 700));
-    assert.equal(called, 1, "answer should fire after delay");
+    assert.equal(called, 1, "one saved attempt");
+    assert.equal(advanced, 1);
     assert.equal(lastCorrect, true);
+    q.remove();
   });
 
   test("xpEarned formats as +N XP, not [object Object]", async () => {
@@ -216,17 +287,18 @@ describe("smoke test — components and pages", () => {
       card.setAttribute("sentence", "Cross the ___.");
       card.setAttribute("target", "river");
       document.body.appendChild(card);
-      let answered = false;
+      let advanced = false;
       const answer = new Promise(resolve => card.setOnAnswer(result => {
-        answered = true;
         resolve(result);
-      }));
+      }, () => { advanced = true; }));
       card.querySelector("input").value = guess;
       card.querySelector('[data-action="submit"]').click();
       if (!expected) {
-        assert.equal(answered, false);
+        assert.equal((await answer).correct, false);
+        assert.equal(advanced, false);
         assert.match(card.querySelector(".quiz__correct-answer").textContent, /river/);
         card.querySelector(".quiz__continue").click();
+        assert.equal(advanced, true);
       }
       assert.equal((await answer).correct, expected);
       card.remove();
@@ -242,7 +314,9 @@ describe("smoke test — components and pages", () => {
     q.setAttribute("audio-url", "https://example.com/audio.mp3");
     document.body.appendChild(q);
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(q._audioTimer, undefined, "audio timer must not be scheduled");
+    assert.equal(q._audioTimer, null, "audio timer must not be scheduled");
+    assert.equal(q.querySelector(".quiz__option").disabled, true, "cannot guess before hearing the recording");
+    q.remove();
   });
 
   test("quiz-letters does NOT replay audio when picking a letter", async () => {
@@ -254,10 +328,18 @@ describe("smoke test — components and pages", () => {
     q.setAttribute("audio-url", "https://example.com/audio.mp3");
     document.body.appendChild(q);
     await new Promise((r) => setTimeout(r, 50));
-    assert.equal(q._audioTimer, undefined, "audio timer must not be scheduled on render");
+    assert.equal(q._audioTimer, null, "audio timer must not be scheduled on render");
+    q._heardAudio = true;
+    q._syncAudioGate();
     const tile = q.querySelector(".tile-builder__tile");
     tile.click();
     await new Promise((r) => setTimeout(r, 300));
-    assert.equal(q._audioTimer, undefined, "audio timer must not be scheduled on letter pick");
+    assert.equal(q._audioTimer, null, "audio timer must not be scheduled on letter pick");
+    let replayed = 0;
+    q._playAudio = () => { replayed += 1; };
+    document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "a" }));
+    document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "A", shiftKey: true }));
+    assert.equal(replayed, 1, "Shift+A reserves replay without stealing a");
+    q.remove();
   });
 });

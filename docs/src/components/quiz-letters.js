@@ -1,4 +1,3 @@
-import { playAudioUrl } from "../services/audio.js";
 import * as i18n from "../services/i18n.js";
 import { escapeHtml } from "../utils/html.js";
 import { BaseQuizElement } from "./base-quiz-element.js";
@@ -35,7 +34,6 @@ class QuizLetters extends BaseQuizElement {
 
   _setup() {
     this._target = (this.getAttribute("target") || "").toLowerCase();
-    this._audioUrl = this.getAttribute("audio-url") || "";
     this._wordType = this.getAttribute("word-type") || "";
     const extra = Number(this.getAttribute("extra") || 3);
     const targetLetters = this._target.split("");
@@ -56,10 +54,6 @@ class QuizLetters extends BaseQuizElement {
     }
     this._pool = pool.map((ch, i) => ({ id: i, ch, used: false }));
     this._placed = [];
-  }
-
-  _hasAudio() {
-    return Boolean(this._audioUrl);
   }
 
   _render() {
@@ -86,8 +80,9 @@ class QuizLetters extends BaseQuizElement {
       ? `<div class="quiz__audio">
           <button class="btn btn--secondary quiz__audio-btn" type="button" data-action="replay" aria-label="${escapeHtml(i18n.t("quiz.replay"))}">
             <lew-icon name="audio" size="20"></lew-icon>
-            <span>${escapeHtml(i18n.t("quiz.replay"))} <span class="kbd-hint">${escapeHtml(i18n.t("quiz.replayHint"))}</span></span>
+            <span>${escapeHtml(i18n.t("quiz.replay"))} <span class="kbd-hint">Shift+A</span></span>
           </button>
+          <p class="quiz__audio-status text-muted" role="status"></p>
         </div>`
       : "";
     const typeBadge = this._wordType
@@ -117,7 +112,7 @@ class QuizLetters extends BaseQuizElement {
   _bind() {
     this.querySelectorAll(".tile-builder__tile").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (this._answered) return;
+        if (!this._canAnswer()) return;
         const id = Number(btn.getAttribute("data-tile"));
         const tile = this._pool.find((t) => t.id === id);
         if (!tile || tile.used) return;
@@ -154,20 +149,23 @@ class QuizLetters extends BaseQuizElement {
       this._handleSkip();
     });
     this.querySelector('[data-action="submit"]')?.addEventListener("click", () => {
-      if (this._answered || this._placed.length === 0) return;
+      if (!this._canAnswer() || this._placed.length === 0) return;
       const guess = this._placed.map((p) => p.ch).join("");
       const correct = guess === this._target;
       this._finish(correct);
     });
-    this.querySelector('[data-action="replay"]')?.addEventListener("click", () => {
-      this._playAudio();
-    });
+    this._bindAudio();
 
     const keyHandler = (e) => {
       if (this._answered) return;
       if (e.key === "Escape") {
         e.preventDefault();
         this._handleSkip();
+      } else if (this._hasAudio() && /^[aAфФ]$/.test(e.key) && (e.shiftKey || !this._heardAudio)) {
+        e.preventDefault();
+        this._playAudio();
+      } else if (!this._canAnswer()) {
+        return;
       } else if (/^[a-zA-Zа-яА-ЯёЁіїІґҐ]$/.test(e.key) && this._pool.length) {
         const ch = e.key.toLowerCase();
         const tile = this._pool.find((t) => !t.used && t.ch === ch);
@@ -186,17 +184,9 @@ class QuizLetters extends BaseQuizElement {
         e.preventDefault();
         const guess = this._placed.map((p) => p.ch).join("");
         this._finish(guess === this._target);
-      } else if (this._hasAudio() && (e.key === "a" || e.key === "A" || e.key === "ф" || e.key === "Ф")) {
-        e.preventDefault();
-        this._playAudio();
       }
     };
     this._installKeyHandler(keyHandler);
-  }
-
-  _playAudio() {
-    if (!this._audioUrl) return;
-    playAudioUrl(this._audioUrl).catch(() => {});
   }
 
   _finish(correct, skipped = false) {

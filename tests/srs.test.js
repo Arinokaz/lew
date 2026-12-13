@@ -366,6 +366,51 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
 });
 
 describe("stage progression lifecycle (integration)", () => {
+  test("a legacy balance survives multiple days, earns only the new delta and freezes after promotion", async () => {
+    const id = 709;
+    const previousDay = "2024-01-01";
+    const due = Date.now() - DAY_MS;
+    await db.progress.put({ ...createProgress(id), points: 20, nextReview: due,
+      accumulatedToday: 5, wrongToday: 2, lastTouchedDate: previousDay });
+    const second = await recordQuizResult(id, "tile-l1-en", true);
+    assert.equal(second.progress.accumulatedToday, 15);
+    assert.equal(second.pointsEarned, 10);
+    assert.equal(second.progress.wrongToday, 0);
+    assert.equal(second.progress.nextReview, due);
+    await db.progress.update(id, { lastTouchedDate: previousDay });
+    const third = await recordQuizResult(id, "en-to-l1", true);
+    assert.equal(third.event, "stage-up");
+    assert.equal(third.pointsEarned, 5);
+    assert.equal(third.progress.points, 40);
+    const delay = third.progress.nextReview - third.progress.lastReview;
+    assert.ok(delay >= 6 * DAY_MS && delay < 6 * DAY_MS + 1000, "stage 2 interval");
+    assert.equal((await recordQuizResult(id, "type-in", false)).event, "no-op-cap-reached");
+    await db.progress.update(id, { lastTouchedDate: previousDay, nextReview: due });
+    assert.equal((await recordQuizResult(id, "en-to-l1", true)).progress.accumulatedToday, 5);
+  });
+
+  test("previews on different days share the same 10-point allowance until the next stage", async () => {
+    const id = 711;
+    for (let day = 0; day < 14; day++) {
+      await db.progress.update(id, { lastTouchedDate: "2024-01-01" });
+      const { progress, pointsEarned } = await recordQuizResult(id, "preview", true);
+      assert.equal(pointsEarned, day < 10 ? 1 : 0);
+      assert.equal(progress.points, 0);
+    }
+    assert.equal((await recordQuizResult(id, "tile-l1-en", true)).event, "stage-up");
+    await db.progress.update(id, { lastTouchedDate: "2024-01-01", nextReview: Date.now() });
+    assert.equal((await recordQuizResult(id, "preview", true)).progress.previewAccumulatedToday, 1);
+  });
+
+  test("completing a carried balance at stage five also freezes subsequent answers that day", async () => {
+    const id = 712;
+    await db.progress.put({ ...createProgress(id), points: 80, accumulatedToday: 15, lastTouchedDate: "2024-01-01" });
+    assert.equal((await recordQuizResult(id, "type-in", true)).pointsEarned, 5);
+    const result = await recordQuizResult(id, "type-in", false);
+    assert.equal(result.event, "no-op-cap-reached");
+    assert.equal(result.progress.points, 100);
+    assert.equal(result.progress.interval, 60);
+  });
   test("stats receive the earned delta, including partial and frozen caps", async () => {
     const id = 710;
     await db.progress.put(createProgress(id));

@@ -2,7 +2,7 @@ import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import { DAILY_NORM_OPTIONS, REPEAT_SESSION_OPTIONS, TRANSLATION_LANGS, UI_LANGS, ACCENTS, CEFR_LEVELS } from "../services/settings.js";
-import { downloadJson, exportToJson, importFromJson, reimportDataset, resetAll } from "../services/backup.js";
+import { downloadJson, exportToJson, readBackup, restoreBackup, reimportDataset, resetAll } from "../services/backup.js";
 import { clearAudioCache } from "../services/audio-cache.js";
 import { openDialog } from "../components/dialog.js";
 import { toastError, toastSuccess } from "../components/toast.js";
@@ -57,6 +57,28 @@ export async function mount(outlet) {
 
       <section class="section card">
         <h2 class="section__title" data-companion-zone="appearance">${i18n.t("settings.appearanceSection")}</h2>
+        <fieldset class="style-picker">
+          <legend>${i18n.t("settings.visualStyle")}</legend>
+          <div class="style-picker__grid">
+            ${settings.VISUAL_STYLES.map(style => `
+              <label class="style-picker__option">
+                <span class="style-picker__sample" data-visual-style="${style}" aria-hidden="true">
+                  <span class="style-picker__visor"></span>
+                  <strong lang="en">hello</strong>
+                  <span class="style-picker__meter"></span>
+                  <span class="style-picker__key"><lew-icon name="arrowRight" size="14"></lew-icon></span>
+                </span>
+                <span class="style-picker__caption">
+                  <input type="radio" name="visual-style" value="${style}" ${style === settings.get("visualStyle") ? "checked" : ""}>
+                  ${escapeHtml(i18n.t(`settings.styles.${style}`))}
+                </span>
+              </label>`).join("")}
+          </div>
+        </fieldset>
+        <div class="setting-row">
+          <div class="setting-row__label">${i18n.t("settings.theme")}</div>
+          <div class="setting-row__control setting-row__control--seg" id="ctl-theme"></div>
+        </div>
         <div class="setting-row">
           <div class="setting-row__label">${i18n.t("companion.name")}</div>
           <lew-toggle id="ctl-companion" aria-label="${i18n.t("companion.name")}"></lew-toggle>
@@ -74,10 +96,6 @@ export async function mount(outlet) {
           <div class="setting-row__control setting-row__control--seg" id="ctl-ui-lang"></div>
         </div>
 
-        <div class="setting-row">
-          <div class="setting-row__label">${i18n.t("settings.theme")}</div>
-          <div class="setting-row__control setting-row__control--seg" id="ctl-theme"></div>
-        </div>
       </section>
 
       <section class="section card">
@@ -262,6 +280,9 @@ function bindControls(outlet) {
     outlet.querySelector(`#ctl-ui-lang [data-val="${lang}"]`)?.focus({ preventScroll: true });
   });
 
+  outlet.querySelector(".style-picker").addEventListener("change", ({ target }) => {
+    settings.set("visualStyle", target.value);
+  });
   const themeCtl = outlet.querySelector("#ctl-theme");
   const themeOpts = [
     { v: "light", l: i18n.t("settings.themeLight") },
@@ -279,7 +300,6 @@ function bindControls(outlet) {
     if (!btn) return;
     const v = btn.getAttribute("data-val");
     settings.set("theme", v);
-    settings.applyTheme();
     themeCtl.querySelectorAll("[data-val]").forEach((b) => {
       const active = b.getAttribute("data-val") === v;
       b.classList.toggle("segmented__btn--active", active);
@@ -305,21 +325,36 @@ function bindActions(outlet) {
   });
 
   const fileInput = outlet.querySelector("#file-import");
-  outlet.querySelector("#btn-import").addEventListener("click", () => fileInput.click());
+  const importButton = outlet.querySelector("#btn-import");
+  importButton.addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    importButton.disabled = true;
     try {
-      if (!(await openDialog({ message: i18n.t("common.restoreConfirm"), danger: true }))) return;
-      const text = await file.text();
-      const counts = await importFromJson(text, { replace: true });
-      toastSuccess(i18n.t("common.importOk", { words: counts.words, progress: counts.progress }));
-      router.silentGo("/");
+      let backup;
+      try {
+        backup = readBackup(await file.text(), { replace: true });
+      } catch {
+        toastError(i18n.t("common.restoreInvalid"));
+        return;
+      }
+      if (!outlet.isConnected) return;
+      const message = i18n.t("common.restoreConfirm", backup.counts) +
+        (backup.data.preferences ? ` ${i18n.t("common.restorePreferences")}` : "");
+      if (!(await openDialog({ message, danger: true }))) return;
+      const counts = await restoreBackup(backup);
+      i18n.setLang(settings.get("uiLang"));
+      window.__appShell?.refresh();
+      if (counts.preferencesRestored) toastSuccess(i18n.t("common.importOk", counts));
+      else toastError(i18n.t("common.restorePartial"));
+      if (outlet.isConnected) router.silentGo("/");
     } catch (err) {
       console.error(err);
       toastError(i18n.t("common.importError"));
     } finally {
       fileInput.value = "";
+      importButton.disabled = false;
     }
   });
 

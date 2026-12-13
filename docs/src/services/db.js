@@ -23,6 +23,11 @@ db.version(3).stores({
   achievements: "id, unlockedAt",
 });
 
+db.version(4).stores({}).upgrade(async tx => {
+  const { learningWord } = await Dexie.waitFor(import("./learning-card.js"));
+  await tx.table("words").toCollection().modify(word => Object.assign(word, learningWord(word)));
+});
+
 export default db;
 
 export async function getWord(id) {
@@ -30,9 +35,20 @@ export async function getWord(id) {
 }
 
 export async function getWordsByLevel(level) {
-  return db.words.where("level").equals(level).toArray();
+  return cached(`words:level:${level}`, () => db.words.where("level").equals(level).toArray());
 }
 
+export async function getWordLevels() {
+  return cached("words:levels", async () => {
+    const levelsInUse = await db.words.orderBy("level").uniqueKeys();
+    const idsByLevel = await Promise.all(levelsInUse.map(level => db.words.where("level").equals(level).primaryKeys()));
+    const levels = new Map();
+    for (const [index, ids] of idsByLevel.entries()) {
+      for (const id of ids) levels.set(id, levelsInUse[index]);
+    }
+    return levels;
+  });
+}
 export async function getWordsByIds(ids) {
   if (!ids.length) return [];
   return db.words.where("id").anyOf(ids).toArray();
@@ -56,15 +72,15 @@ export async function bulkPutProgress(progresses) {
 }
 
 export async function replaceWords(words) {
+  const updated = await prepareWords(words);
   return db.transaction("rw", db.words, async () => {
     await db.words.clear();
-    if (Array.isArray(words) && words.length) {
-      await db.words.bulkPut(words);
-    }
+    if (updated.length) await db.words.bulkPut(updated);
   }).then(() => invalidateCache("words"));
 }
 
 export async function replaceAll({ words, progress, stats, achievements }) {
+  const updated = await prepareWords(words);
   return db.transaction(
     "rw",
     [db.words, db.progress, db.stats, db.achievements],
@@ -73,12 +89,18 @@ export async function replaceAll({ words, progress, stats, achievements }) {
       await db.progress.clear();
       await db.stats.clear();
       await db.achievements.clear();
-      if (Array.isArray(words) && words.length) await db.words.bulkPut(words);
+      if (updated.length) await db.words.bulkPut(updated);
       if (Array.isArray(progress) && progress.length) await db.progress.bulkPut(progress);
       if (Array.isArray(stats) && stats.length) await db.stats.bulkPut(stats);
       if (Array.isArray(achievements) && achievements.length) await db.achievements.bulkPut(achievements);
     }
   ).then(() => invalidateCache());
+}
+
+async function prepareWords(words) {
+  if (!Array.isArray(words) || !words.length) return [];
+  const { learningWord } = await import("./learning-card.js");
+  return words.map(learningWord);
 }
 
 export async function getStats(date) {
@@ -94,24 +116,58 @@ export async function getAllProgress() {
   return cached("progress", () => db.progress.toArray());
 }
 
+export async function getProgressIndex() {
+  return cached("progress:index", async () => {
+    const progress = await db.progress.toArray();
+    return new Map(progress.map(row => [row.wordId, row]));
+  });
+}
+
+export function cacheQuizProgress(progress) {
+  _cache.delete("progress");
+  const entry = _cache.get("progress:index");
+  entry?.value.then(index => {
+    if (_cache.get("progress:index") === entry) index.set(progress.wordId, progress);
+  }, () => {});
+  cacheChanges?.postMessage("progress");
+}
+
 export async function getAllWords() {
   return cached("words", () => db.words.toArray());
 }
 
 const _cache = new Map();
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const cacheChanges = typeof window !== "undefined" && window.BroadcastChannel
+  ? new window.BroadcastChannel("lew.db.cache") : null;
+cacheChanges?.addEventListener("message", event => clearCache(event.data));
 
 async function cached(key, loader) {
   const entry = _cache.get(key);
   if (entry && Date.now() - entry.ts < CACHE_TTL_MS) return entry.value;
-  const value = await loader();
-  _cache.set(key, { value, ts: Date.now() });
-  return value;
+  const pending = { value: Promise.resolve(loader()), ts: Date.now() };
+  _cache.set(key, pending);
+  try {
+    return await pending.value;
+  } catch (error) {
+    if (_cache.get(key) === pending) _cache.delete(key);
+    throw error;
+  }
+}
+
+function clearCache(key) {
+  if (!key) {
+    _cache.clear();
+    return;
+  }
+  for (const name of _cache.keys()) {
+    if (name === key || name.startsWith(`${key}:`)) _cache.delete(name);
+  }
 }
 
 export function invalidateCache(key) {
-  if (key) _cache.delete(key);
-  else _cache.clear();
+  clearCache(key);
+  cacheChanges?.postMessage(key);
 }
 
 export async function getAchievement(id) {
@@ -129,6 +185,10 @@ export async function getAllAchievements() {
 
 export async function wordsCount() {
   return db.words.count();
+}
+
+export async function isImported() {
+  return (await wordsCount()) > 0;
 }
 
 export async function progressCount() {

@@ -1,14 +1,13 @@
-import db from "../services/db.js";
+import db, { isImported } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import { CEFR_LEVELS } from "../services/settings.js";
-import { isImported } from "../services/import.js";
-import { buildQuiz, QUIZ_TYPES, xpForQuizType } from "../services/quiz-factory.js";
-import { recordReview, addSessionBonus } from "../services/stats.js";
+import { buildQuiz, QUIZ_TYPES } from "../services/quiz-factory.js";
+import { addSessionBonus } from "../services/stats.js";
 import { setQuizActive } from "../quiz-state.js";
+import { bindQuizAnswer } from "../quiz-session.js";
 import { showSessionResult } from "../components/session-result.js";
-import { playCorrect, playWrong, vibrate } from "../services/audio.js";
 import { toastError } from "../components/toast.js";
 import { escapeHtml } from "../services/quiz-factory.js";
 import { shuffle } from "../services/random.js";
@@ -18,6 +17,8 @@ import "../components/quiz-input.js";
 import "../components/quiz-cloze.js";
 import "../components/progress-bar.js";
 import "../components/icon.js";
+
+const PRACTICE_SIZES = [5, 10, 15, 20];
 
 function quizTypeLabel(key) {
   return i18n.t(`quizType.${key}`);
@@ -56,6 +57,9 @@ export async function mount(outlet) {
         <label class="dictionary__field">${i18n.t("quiz.chooseType")}
           <select name="exercise">${QUIZ_TYPES.map(k => `<option value="${k}">${escapeHtml(quizTypeLabel(k))}</option>`).join("")}</select>
         </label>
+        <label class="dictionary__field">${i18n.t("quiz.wordCount")}
+          <select name="size">${PRACTICE_SIZES.map(size => `<option value="${size}">${size}</option>`).join("")}</select>
+        </label>
         <p class="text-muted" role="status" hidden></p>
         <button class="btn btn--large btn--block" id="start" type="submit">
           ${escapeHtml(i18n.t("quiz.start"))}
@@ -73,7 +77,9 @@ export async function mount(outlet) {
     e.preventDefault();
     if (!active || startBtn.disabled) return;
     startBtn.disabled = true;
-    const { level, pool, exercise } = Object.fromEntries(new FormData(form));
+    const { level, pool, exercise, size } = Object.fromEntries(new FormData(form));
+    const requestedSize = Number(size);
+    const limit = PRACTICE_SIZES.includes(requestedSize) ? requestedSize : PRACTICE_SIZES[0];
     try {
       let ids = level === "all" ? await db.words.toCollection().primaryKeys()
         : await db.words.where("level").equals(level).primaryKeys();
@@ -81,7 +87,7 @@ export async function mount(outlet) {
         const mastered = new Set(await db.progress.where("points").aboveOrEqual(100).primaryKeys());
         ids = ids.filter(id => mastered.has(id));
       }
-      const words = await db.words.bulkGet(shuffle(ids).slice(0, 20));
+      const words = (await db.words.bulkGet(shuffle(ids).slice(0, limit))).filter(Boolean);
       if (!active) return;
       if (!words.length) {
         notice.hidden = false;
@@ -123,24 +129,17 @@ async function runSession(outlet, queue, translationLang, forcedType, isActive) 
       continue;
     }
     if (!isActive()) return;
-    const { correct, skipped } = await new Promise(resolve => drawQuiz(outlet, idx, queue.length, card, item, quizType, resolve));
+    const result = await new Promise(resolve => drawQuiz(outlet, idx, queue.length, card, item, quizType, resolve, isActive));
     if (!isActive()) return;
-    if (correct) playCorrect();
-    else if (!skipped) {
-      playWrong();
-      vibrate(100);
-    }
-    const xp = xpForQuizType(quizType, correct);
-    await recordReview({ correct, xp, audio: quizType.includes("audio") });
-    answers.push({ correct, skipped, xp, word: item });
+    answers.push({ ...result, word: item });
   }
   if (!isActive()) return;
-  const bonus = 25;
-  await addSessionBonus(bonus, Math.max(1, Math.round((Date.now() - start) / 60000)));
+  const bonus = answers.some(answer => !answer.unavailable) ? 25 : 0;
+  if (bonus) await addSessionBonus(bonus, Math.max(1, Math.round((Date.now() - start) / 60000)));
   if (isActive()) showSessionResult(outlet, answers, bonus, i18n.t("learn.repeatSession"), () => router.replace("/quiz", { force: true }));
 }
 
-function drawQuiz(outlet, idx, total, card, word, quizType, onResult) {
+function drawQuiz(outlet, idx, total, card, word, quizType, onResult, isActive) {
   outlet.innerHTML = `
     <div class="quiz-page">
       <div class="quiz">
@@ -159,7 +158,5 @@ function drawQuiz(outlet, idx, total, card, word, quizType, onResult) {
   }
   mountEl.appendChild(quizEl);
 
-  quizEl.setOnAnswer(({ correct, skipped }) => {
-    onResult({ correct, skipped });
-  });
+  bindQuizAnswer(quizEl, word, quizType, "practice", onResult, isActive);
 }

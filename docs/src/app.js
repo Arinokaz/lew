@@ -8,7 +8,7 @@ import { toast } from "./components/toast.js";
 async function bootstrap() {
   settings.applyTheme();
   i18n.setLang(settings.get("uiLang"));
-  document.documentElement.lang = settings.get("uiLang");
+  settings.applyLanguage();
   router.init();
 
   const outlet = document.getElementById("app");
@@ -73,7 +73,28 @@ function registerSW() {
 
 function promptUpdate(reg) {
   if (!navigator.serviceWorker?.controller) return;
-  const reload = () => {
+  let confirming = false;
+  const reload = async () => {
+    if (confirming) return;
+    confirming = true;
+    if (document.body.dataset.quizActive === "true") {
+      try {
+        const { openDialog } = await import("./components/dialog.js");
+        const confirmed = await openDialog({
+          message: i18n.t("quiz.leaveConfirm"),
+          confirmLabel: i18n.t("quiz.leave"),
+          danger: true,
+        });
+        if (!confirmed) {
+          confirming = false;
+          return;
+        }
+      } catch (error) {
+        console.error("[SW] update confirmation", error);
+        confirming = false;
+        return;
+      }
+    }
     if (!reg.waiting) return location.reload();
     navigator.serviceWorker.addEventListener("controllerchange", () => location.reload(), { once: true });
     reg.waiting.postMessage({ type: "SKIP_WAITING" });

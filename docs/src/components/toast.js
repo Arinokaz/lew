@@ -28,7 +28,7 @@ class ToastStack extends HTMLElement {
     if (onClick) {
       toast.type = "button";
       toast.classList.add("toast--action");
-      toast.addEventListener("click", onClick, { once: true });
+      toast.addEventListener("click", onClick);
     } else toast.setAttribute("role", kind === "error" ? "alert" : "status");
     toast.textContent = message;
     this.appendChild(toast);

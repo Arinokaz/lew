@@ -1,7 +1,7 @@
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
-import { importFromUrl, isImported } from "../services/import.js";
+import { isImported } from "../services/db.js";
 import { toastError, toastSuccess } from "../components/toast.js";
 import "../components/progress-bar.js";
 
@@ -263,6 +263,7 @@ async function runImport(outlet, state, render) {
     settings.set("accent", "us");
     settings.applyTheme();
 
+    const { importFromUrl } = await import("../services/import.js");
     const { imported } = await importFromUrl("./data/words.json", (done, total) => {
       state.importProgress = Math.round((done / total) * 100);
       render();

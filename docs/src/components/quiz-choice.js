@@ -1,4 +1,3 @@
-import { playAudioUrl } from "../services/audio.js";
 import * as i18n from "../services/i18n.js";
 import { escapeHtml } from "../utils/html.js";
 import { BaseQuizElement } from "./base-quiz-element.js";
@@ -43,13 +42,12 @@ class QuizChoice extends BaseQuizElement {
     }
     this._options = parsedOptions;
     this._correctIndex = Number(this.getAttribute("correct-index") || 0);
-    this._audioUrl = this.getAttribute("audio-url") || "";
     this._wordType = this.getAttribute("word-type") || "";
   }
 
   _render() {
     const prompt = this.getAttribute("prompt") || "";
-    const hasAudio = Boolean(this._audioUrl);
+    const hasAudio = this._hasAudio();
     const typeBadge = this._wordType
       ? `<div class="quiz__type-badge" aria-label="${escapeHtml(i18n.t("quiz.wordTypeLabel"))}: ${escapeHtml(this._wordType)}">${escapeHtml(this._wordType)}</div>`
       : "";
@@ -79,6 +77,7 @@ class QuizChoice extends BaseQuizElement {
                     <lew-icon name="audio" size="20"></lew-icon>
                     <span>${replayLabel}</span>
                   </button>
+                  <p class="quiz__audio-status text-muted" role="status"></p>
                 </div>`
               : ""
           }
@@ -110,10 +109,7 @@ class QuizChoice extends BaseQuizElement {
       });
     }
 
-    const replayBtn = this.querySelector('[data-action="replay"]');
-    if (replayBtn) {
-      replayBtn.addEventListener("click", () => this._playAudio());
-    }
+    this._bindAudio();
 
     this._installKeyHandler((e) => {
       if (this._answered) return;
@@ -133,7 +129,7 @@ class QuizChoice extends BaseQuizElement {
         this._answer(-1, true);
         return;
       }
-      if ((e.key === "a" || e.key === "A" || e.key === "ф" || e.key === "Ф") && this._audioUrl) {
+      if (/^[aAфФ]$/.test(e.key) && this._hasAudio()) {
         e.preventDefault();
         this._playAudio();
         return;
@@ -141,13 +137,8 @@ class QuizChoice extends BaseQuizElement {
     });
   }
 
-  _playAudio() {
-    if (!this._audioUrl) return;
-    playAudioUrl(this._audioUrl).catch(() => {});
-  }
-
   _answer(idx, skipped = false) {
-    if (this._answered) return;
+    if (this._answered || (!skipped && !this._canAnswer())) return;
     this._answered = true;
     this._selected = idx;
     const correct = idx === this._correctIndex;

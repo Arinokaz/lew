@@ -22,6 +22,9 @@ import { pointsForQuizType } from "../docs/src/services/srs.js";
 import db from "../docs/src/services/db.js";
 import { todayKey } from "../docs/src/services/date.js";
 import { t } from "../docs/src/services/i18n.js";
+import { readFile } from "node:fs/promises";
+import { mapAll } from "../docs/src/services/import.js";
+import { senses } from "../docs/data/learning-cards.js";
 
 function makeWord(overrides = {}) {
   return {
@@ -35,6 +38,40 @@ function makeWord(overrides = {}) {
     ...overrides,
   };
 }
+
+test("every shipped sense has one target and its bilingual cloze restores the original sentence", async () => {
+  const raw = JSON.parse(await readFile(new URL("../docs/data/words.json", import.meta.url), "utf8"));
+  const words = mapAll(raw);
+  assert.equal(Object.keys(senses).length, words.length);
+  const translationPrompts = new Map();
+  for (const word of words) {
+    const sense = senses[word.id];
+    assert.deepEqual(sense.slice(0, 3), [word.word, word.type, word.level]);
+    for (const lang of ["ru", "ua"]) {
+      const card = await quizCloze(word, lang);
+      assert.equal(card.tag, "quiz-cloze", `${word.id}: ${word.word}`);
+      assert.equal(card.attrs.target, word.word);
+      assert.ok(card.attrs.translation && word.translations[lang]);
+      assert.equal(card.attrs.sentence.replace("___", word.word).toLowerCase(), word.examples[0].en.toLowerCase());
+      const { attrs } = await quizTypeIn(word, lang);
+      const key = JSON.stringify([lang, word.type, attrs.prompt]);
+      if (translationPrompts.has(key)) assert.equal(translationPrompts.get(key), word.word);
+      translationPrompts.set(key, word.word);
+    }
+  }
+  const byId = new Map(words.map(w => [w.id, w]));
+  assert.equal(byId.get(612).translations.ru, "брать взаймы");
+  assert.equal(byId.get(3017).translations.ru, "давать взаймы");
+  for (const id of [3042, 3043]) {
+    const word = byId.get(id);
+    assert.equal((await quizEnToL1(word, "ru")).attrs.prompt, word.examples[0].en);
+  }
+  for (const factory of [quizTypeIn, quizL1ToEn, quizTileL1En]) {
+    const card = await factory(byId.get(1), "ru");
+    assert.match(card.attrs.prompt, /покидать.*___/);
+    assert.doesNotMatch(card.attrs.prompt, /\babandon\b/i);
+  }
+});
 
 before(async () => {
   if (!db.isOpen()) await db.open();
@@ -133,6 +170,21 @@ describe("quiz factory specs return correct tags and attrs", () => {
     assert.equal(spec.tag, "quiz-choice");
     assert.equal(spec.attrs.prompt, t("quizType.audio-to-en"));
     assert.equal(spec.attrs["audio-url"], "https://example/river.mp3");
+  });
+
+  test("audio choices exclude homophones and typing gives a meaning cue", async () => {
+    const son = makeWord({ id: 501, word: "son", level: "A1", phonetics: { us: "/sʌn/" },
+      audio: { us_mp3: "son.mp3" }, translations: { ru: "сын" }, examples: [{ en: "His son is five." }] });
+    const sun = makeWord({ id: 502, word: "sun", level: "A1", phonetics: { us: "/sʌn/" }, audio: { us_mp3: "sun.mp3" } });
+    await db.words.bulkPut([son, sun]);
+    invalidateDistractorCache();
+    try {
+      assert.deepEqual(JSON.parse((await quizAudioToEn(son, "ru")).attrs.options), ["son"]);
+      assert.match((await quizAudioTypeIn(son, "ru")).attrs.prompt, /сын · His ___ is five/);
+    } finally {
+      await db.words.bulkDelete([son.id, sun.id]);
+      invalidateDistractorCache();
+    }
   });
 
   test("quizTypeIn returns quiz-input with prompt + target", async () => {

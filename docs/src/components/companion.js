@@ -375,10 +375,7 @@ class Companion extends HTMLElement {
       else if (finish === "study") this.propReaction("dictionary", "nestle", "fold", 1550);
       else this.propReaction("flag", "steady", "rock", 1550);
     }
-    const pocket = scene?.querySelector(".companion-souvenir[hidden]");
-    if (pocket) this.bodyButton.dataset.letter = pocket.querySelector("strong").textContent.trim().charAt(0).toUpperCase();
-    else delete this.bodyButton.dataset.letter;
-    this.bodyButton.setAttribute("aria-label", i18n.t(pocket ? "companion.pocket" : this.shortcuts.length ? "companion.name" : "companion.hello"));
+    this.bodyButton.setAttribute("aria-label", i18n.t(this.shortcuts.length ? "companion.name" : "companion.hello"));
     if (this.welcomeBack) {
       this.welcomeBack = false;
       if (this.idleAllowed()) this.react("waking", 1500);
@@ -395,8 +392,7 @@ class Companion extends HTMLElement {
     if (this.inTheatre) this.commands = STAGE;
     if (this.firstRoll) this.commands = this.dataset.verdict ? REROLL : GUESSES;
     const orbit = orbitFor(this.commands.length);
-    let bodyLabel = this.bodyButton.hasAttribute("data-letter") ? "pocket" : "name";
-    if (!this.menu.hidden) bodyLabel = "closeActions";
+    const bodyLabel = this.menu.hidden ? "name" : "closeActions";
     this.bodyButton.setAttribute("aria-label", i18n.t(`companion.${bodyLabel}`));
     this.menu.setAttribute("aria-label", i18n.t("companion.name"));
     Array.from(this.menu.children).forEach((button, i) => {
@@ -432,25 +428,6 @@ class Companion extends HTMLElement {
   activateBody(restoreFocus = false) {
     if (this.dataset.mood === "letter" && this.menu.hidden) {
       this.openRoom("album");
-      return;
-    }
-    const pocket = this.scene?.querySelector(".companion-souvenir[hidden]");
-    if (pocket && this.menu.hidden) {
-      if (this.dataset.mood === "hiding") return;
-      this.react("hiding", 260, () => {
-        if (!pocket.isConnected) return;
-        const letters = new Set(storage.getArray("companionLetters").filter(ch => /^[A-Z]$/.test(ch)));
-        const letter = this.bodyButton.dataset.letter;
-        if (/^[A-Z]$/.test(letter)) letters.add(letter);
-        const alphabet = Array.from(letters).sort();
-        storage.set("companionLetters", alphabet);
-        pocket.querySelector("small").textContent = alphabet.join(" · ");
-        pocket.hidden = false;
-        this.react("peek", 900);
-        pocket.scrollIntoView({ block: "nearest" });
-        this.querySelector("[role=status]").textContent = pocket.textContent.trim();
-        this.schedule();
-      });
       return;
     }
     if (!this.shortcuts.length) {

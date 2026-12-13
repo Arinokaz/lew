@@ -1,4 +1,4 @@
-const APP_CACHE = "lew-app-v1.17.0";
+const APP_CACHE = "lew-app-v1.22.0";
 const DATA_CACHE = "lew-data-v1.3.1";
 const AUDIO_CACHE = "lew-audio-v1.3.1";
 
@@ -16,15 +16,20 @@ const APP_SHELL = [
   "./styles/base.css",
   "./styles/components.css",
   "./styles/companion.css",
+  "./styles/visual-styles.css",
   "./src/vendor/dexie.min.mjs",
   "./src/app.js",
   "./src/router.js",
   "./src/quiz-selector.js",
+  "./src/quiz-session.js",
   "./src/quiz-state.js",
   "./src/utils/html.js",
+  "./src/utils/text.js",
   "./src/services/db.js",
   "./src/services/srs.js",
   "./src/services/import.js",
+  "./src/services/learning-card.js",
+  "./data/learning-cards.js",
   "./src/services/storage.js",
   "./src/services/settings.js",
   "./src/services/i18n.js",
@@ -37,6 +42,7 @@ const APP_SHELL = [
   "./src/services/achievements.js",
   "./src/services/backup.js",
   "./src/services/quiz-factory.js",
+  "./src/services/quiz-attempt.js",
   "./src/components/icon.js",
   "./src/components/companion.js",
   "./src/components/companion-actions.js",
@@ -85,7 +91,9 @@ self.addEventListener("install", (event) => {
       ]);
       await Promise.all([
         appCache.addAll(APP_SHELL.map(url => new Request(url, { cache: "reload" }))),
-        dataCache.addAll(DATA_URLS),
+        Promise.all(DATA_URLS.map(async url => {
+          if (!(await dataCache.match(url))) await dataCache.add(url);
+        })),
       ]);
     })()
   );

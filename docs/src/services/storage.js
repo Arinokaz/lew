@@ -14,16 +14,20 @@ export function get(key, fallback = null) {
 export function set(key, value) {
   try {
     localStorage.setItem(PREFIX + key, JSON.stringify(value));
+    return true;
   } catch (e) {
     console.warn("[storage] set failed", key, e);
+    return false;
   }
 }
 
 export function remove(key) {
   try {
     localStorage.removeItem(PREFIX + key);
+    return true;
   } catch (e) {
     console.warn("[storage] remove failed", key, e);
+    return false;
   }
 }
 

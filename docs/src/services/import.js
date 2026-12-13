@@ -1,4 +1,5 @@
 import db, { invalidateCache } from "./db.js";
+import { learningWord } from "./learning-card.js";
 
 export function mapWord(raw) {
   if (!raw || typeof raw !== "object") {
@@ -18,7 +19,7 @@ export function mapWord(raw) {
     throw new Error(`Entry ${raw.id} has no level`);
   }
 
-  return {
+  return learningWord({
     id: raw.id,
     word: v.word,
     translations: {
@@ -44,7 +45,7 @@ export function mapWord(raw) {
           ua: ex.ua || "",
         }))
       : [],
-  };
+  });
 }
 
 export function mapAll(rawArray) {
@@ -85,7 +86,4 @@ export async function importFromUrl(url = "./data/words.json", onProgress) {
 }
 
 
-export async function isImported() {
-  const count = await db.words.count();
-  return count > 0;
-}
+export { isImported } from "./db.js";

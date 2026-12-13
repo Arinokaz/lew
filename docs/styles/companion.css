@@ -167,18 +167,70 @@ lew-companion[data-mood="wonder"] .companion-face::after {
   color: var(--color-primary-soft-fg);
   box-shadow: var(--shadow-sm);
 }
-/* The souvenir stays within the robot until its word is unfolded on the page. */
-.companion-body[data-letter]::before {
-  content: attr(data-letter);
-  position: absolute;
-  right: 3px;
-  bottom: 1px;
-  color: var(--visor);
-  font: bold 12px/1 var(--font-editorial);
+.session-result__award {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) calc(var(--tap-min) + var(--space-2)) var(--tap-min);
+  align-items: center;
+  gap: var(--space-1);
 }
-lew-companion[data-mood="hiding"] .companion-body::before { visibility: hidden; }
-.companion-souvenir { overflow-wrap: anywhere; }
-.companion-souvenir small { display: block; color: var(--color-fg-muted); }
+.session-result__perch { min-height: calc(var(--tap-min) + var(--space-2)); }
+.companion-postcard-token {
+  display: grid;
+  place-items: center;
+  min-height: var(--tap-min);
+  border-radius: var(--radius-md);
+  touch-action: manipulation;
+}
+.companion-postcard-token > * { grid-area: 1 / 1; }
+.companion-postcard-token__paper {
+  width: 30px;
+  height: 36px;
+  padding-top: 3px;
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  color: var(--color-primary-soft-fg);
+  background:
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)) center calc(100% - 6px) / 40% 1px no-repeat,
+    linear-gradient(var(--color-border-strong), var(--color-border-strong)) center calc(100% - 10px) / 62% 1px no-repeat,
+    var(--color-primary-soft);
+  font: 800 var(--font-size-base)/1 var(--font-mono);
+  text-align: center;
+}
+.companion-postcard-token__envelope {
+  color: var(--color-success-fg);
+  opacity: 0;
+}
+.companion-postcard-token__envelope rect { fill: var(--color-success-bg); }
+.companion-postcard-token:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.companion-postcard-token:active:not(:disabled) { background: var(--color-bg-active); }
+.companion-postcard-token:disabled { cursor: default; }
+.companion-postcard-token:disabled .companion-postcard-token__paper { opacity: 0; }
+.companion-postcard-token:disabled .companion-postcard-token__envelope { opacity: 1; }
+@media (hover: hover) {
+  .companion-postcard-token:hover:not(:disabled) { background: var(--color-bg-hover); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .companion-postcard-token:disabled .companion-postcard-token__paper { animation: postcard-fold 380ms ease-in-out both; }
+  .companion-postcard-token:disabled .companion-postcard-token__envelope { animation: postcard-seal 380ms ease-out both; }
+  @keyframes postcard-fold {
+    from { opacity: 1; }
+    55% { opacity: 1; transform: translateY(3px) scale(.8, .36) rotate(-8deg); }
+    72%, to { opacity: 0; transform: translateY(5px) scale(.74, .22); }
+  }
+  @keyframes postcard-seal {
+    from, 42% { opacity: 0; transform: scale(.82, .72); }
+    78% { opacity: 1; transform: scale(1.06, 1.03); }
+    to { opacity: 1; }
+  }
+}
+.companion-postcard-reveal {
+  padding: var(--space-3);
+  border-inline-start: 2px solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-subtle);
+  overflow-wrap: anywhere;
+}
+.companion-postcard-reveal small { display: block; color: var(--color-fg-muted); }
 lew-companion[familiar][tracking]:not([data-mood]) .companion-face i:first-child { transform: none; height: 3px; }
 lew-companion[data-mood="sleepy"] .companion-face i { height: 2px; }
 lew-companion[data-mood="peek"] .companion-face i:first-child { visibility: hidden; }

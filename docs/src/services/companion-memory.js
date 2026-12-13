@@ -22,13 +22,23 @@ export function postcards() {
     Number.isSafeInteger(card?.id) && card.id >= 0 && typeof card.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(card.day));
 }
 
-// Keep a souvenir, not an answer log. A day without a lesson costs nothing.
-export function rememberLesson(answers, day = todayKey()) {
+export function postcardWord(answers, day = todayKey()) {
   const cards = postcards();
-  if (cards.some(card => card.day === day)) return null;
-  const recalled = answers.filter(a => a.correct && !a.skipped && !a.studied && Number.isSafeInteger(a.word?.id) && a.word.id >= 0);
-  const chosen = recalled.find(a => !cards.some(card => card.id === a.word.id)) || recalled[0];
-  if (!chosen) return null;
-  storage.set(KEY, [...cards, { day, id: chosen.word.id }].slice(-LIMIT));
-  return chosen.word;
+  if (cards.some(card => card.day === day)) return;
+  const recalled = answers.filter(({ correct, skipped, studied, word }) =>
+    correct && !skipped && !studied && Number.isSafeInteger(word?.id) && word.id >= 0);
+  const saved = new Set(cards.map(card => card.id));
+  return (recalled.find(({ word }) => !saved.has(word.id)) || recalled[0])?.word;
+}
+
+export async function savePostcard(id, day = todayKey()) {
+  if (!Number.isSafeInteger(id) || id < 0) return "failed";
+  const save = () => {
+    const cards = postcards();
+    if (cards.some(card => card.day === day)) return "already-saved";
+    storage.set(KEY, [...cards, { day, id }].slice(-LIMIT));
+    return postcards().some(card => card.day === day && card.id === id) ? "saved" : "failed";
+  };
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request(`lew.${KEY}`, save) : save();
 }

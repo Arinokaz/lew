@@ -1,4 +1,3 @@
-import { playAudioUrl } from "../services/audio.js";
 import * as i18n from "../services/i18n.js";
 import { escapeHtml } from "../utils/html.js";
 import { BaseQuizElement } from "./base-quiz-element.js";
@@ -30,12 +29,7 @@ attributeChangedCallback(name) {
 
   _setup() {
     this._target = (this.getAttribute("target") || "").toLowerCase();
-    this._audioUrl = this.getAttribute("audio-url") || "";
     this._wordType = this.getAttribute("word-type") || "";
-  }
-
-  _hasAudio() {
-    return Boolean(this._audioUrl);
   }
 
   _render() {
@@ -51,6 +45,7 @@ attributeChangedCallback(name) {
             <lew-icon name="audio" size="20"></lew-icon>
             <span>${replayLabel}</span>
           </button>
+          <p class="quiz__audio-status text-muted" role="status"></p>
         </div>`
       : "";
 
@@ -87,7 +82,7 @@ attributeChangedCallback(name) {
   _bind() {
     this._input = this.querySelector(".quiz-input__field");
     if (this._input) {
-      this._input.focus();
+      if (!this._hasAudio() && this.isConnected) this._input.focus();
       this._input.addEventListener("input", () => {
         this._input.classList.remove(
           "quiz-input__field--correct",
@@ -110,14 +105,16 @@ attributeChangedCallback(name) {
     this.querySelector('[data-action="submit"]')?.addEventListener("click", () => {
       this._submit();
     });
-    this.querySelector('[data-action="replay"]')?.addEventListener("click", () => {
-      this._playAudio();
-    });
+    this._bindAudio();
 
     if (this._hasAudio()) {
       this._installKeyHandler((e) => {
         if (this._answered) return;
         if (e.target === this._input) return;
+        if (e.key === "Escape") {
+          e.preventDefault();
+          this._handleSkip();
+        }
         if (e.key === "a" || e.key === "A" || e.key === "ф" || e.key === "Ф") {
           e.preventDefault();
           this._playAudio();
@@ -126,13 +123,8 @@ attributeChangedCallback(name) {
     }
   }
 
-  _playAudio() {
-    if (!this._audioUrl) return;
-    playAudioUrl(this._audioUrl).catch(() => {});
-  }
-
   _submit() {
-    if (this._answered) return;
+    if (!this._canAnswer()) return;
     const guess = (this._input.value || "").trim().toLowerCase();
     const correct = this._target.length > 0 && guess === this._target;
     this._answered = true;

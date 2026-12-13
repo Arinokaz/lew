@@ -1,8 +1,7 @@
-import db, { getAllProgress, getAllWords } from "../services/db.js";
+import db, { getAllProgress, getAllWords, isImported } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
-import { isImported } from "../services/import.js";
 import { ensureTodayStats, getLast7DaysStats } from "../services/stats.js";
 import { getStreak, getRecentAchievements } from "../services/streak.js";
 import { formatDate } from "../services/date.js";

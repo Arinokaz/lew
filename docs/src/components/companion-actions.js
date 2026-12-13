@@ -5,7 +5,7 @@ export const ACTIONS = [
     unavailable: "noPlace" },
   { id: "breathe", icon: "leaf", run: pet => pet.breathe() },
   { id: "dice", icon: "die5", run: pet => pet.startDice() },
-  { id: "album", icon: "dictionary", run: pet => pet.openRoom("album"),
+  { id: "album", icon: "letter", run: pet => pet.openRoom("album"),
     available: pet => !pet.main.querySelector("#quiz-mount"), unavailable: "afterLesson" },
   { id: "guide", icon: "compass", run: pet => pet.guide() },
   { id: "theatre", icon: "masks", run: pet => pet.nextAct() },

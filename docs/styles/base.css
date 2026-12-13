@@ -146,8 +146,8 @@ body {
 }
 
 .btn--danger {
-  background: var(--color-error);
-  color: var(--color-primary-fg);
+  background: var(--color-danger-button);
+  color: var(--color-danger-button-fg);
 }
 
 .btn--danger:hover:not(:disabled) {

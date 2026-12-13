@@ -78,6 +78,7 @@ The dictionary comes from `words.json` in the project root.
 3. **`href` field is ignored.** Not stored in IndexedDB, not shown in UI.
 4. **Audio is external** (Oxford CDN). Cached lazily through Service Worker.
 5. **`word` is lowercase** in raw data. Do not capitalize.
+6. **Learning senses:** `docs/data/learning-cards.js` is keyed by Oxford ID. Each entry supplies one RU/UA gloss; example overrides include all three languages. Use a sentence admitting the exact headword once. The raw dataset is unchanged.
 
 ### Mapped structure (stored in IDB)
 
@@ -159,7 +160,7 @@ If a component needs IndexedDB, the data access goes through a service. Never ca
 
 ## 5. Data Model (IndexedDB via Dexie)
 
-### Schema (current: v3)
+### Schema (current: v4, indexes unchanged since v3)
 
 ```js
 db.version(3).stores({
@@ -170,7 +171,7 @@ db.version(3).stores({
 });
 ```
 
-The IDB schema has shipped through v1 → v2 (added SRS points-era indexes) → v3 (added `unlockedAt` to achievements for `orderBy` queries). Migration is handled by Dexie's `version()` chaining.
+The IDB schema has shipped through v1 → v2 (SRS indexes) → v3 (achievement index) → v4 (apply learning senses to existing word records). The v4 content migration does not write progress, stats or achievements. Imports and restores apply the same senses.
 
 ### `words` table
 
@@ -192,10 +193,10 @@ The IDB schema has shipped through v1 → v2 (added SRS points-era indexes) → 
 | `wordId` | number | — | Primary key (= words.id) |
 | `points` | number | `0` | **0–100**, primary progress metric |
 | `pointsAtIntervalStart` | number | `0` | Snapshot of `points` taken on first touch each interval day. Floor during the active phase; `points` never decreases within an active interval. |
-| `accumulatedToday` | number | `0` | 0–20, SRS points earned **today (calendar day)** toward the active interval's daily cap. Stays at 20 after cap — word is "frozen" for the rest of the day; **not** reset by stage-up. |
+| `accumulatedToday` | number | `0` | 0–20 points toward the next stage. Partial balances carry over. A full balance freezes the word for the rest of that day. |
 | `wrongToday` | number | `0` | Wrong-answer count in **today's calendar day** |
-| `previewAccumulatedToday` | number | `0` | 0–10, SRS points earned **today** via the `preview` (study) quiz type only. Sub-cap (`PREVIEW_DAILY_CAP = 10`) so the remaining 10 pts of the daily cap must come from real quizzes. Reset on day rollover and by `resetToNew`. Non-indexed field (no schema bump). |
-| `lastTouchedDate` | string \| null | `null` | "YYYY-MM-DD"; calendar-day boundary for resetting `accumulatedToday`/`wrongToday`/`previewAccumulatedToday` |
+| `previewAccumulatedToday` | number | `0` | 0–10 points of preview allowance used for the current stage, including on earlier days. |
+| `lastTouchedDate` | string \| null | `null` | Local day boundary: reset `wrongToday`; reset both balances only if the previous stage was completed. |
 | `nextReview` | number | `Date.now()` | Set at stage-up (or `resetToNew` = now). For active words: stays at stage-up time + `STAGE_UP_INTERVALS[N]` days; if the user fails to close the cap on the due day, the word **stays due** (`nextReview <= now`) and reappears in `/repeat` until the cap is reached. Never reset by day rollover alone. |
 | `lastReview` | number \| null | `null` | Timestamp of last answer |
 | `EF` | number | `2.5` | SM-2 easiness factor (active only when `points >= 100`) |
@@ -284,7 +285,7 @@ The active learning phase (0–100 pts) uses a **points accumulator** with a per
 - **If the user doesn't reach the cap on the day the word becomes due:** `nextReview` stays at its stage-up timestamp (already in the past), so the word remains due and reappears in `/repeat` on every subsequent session until the user finally closes the cap. This is intentional: SM-2 only works if the user is forced to recall.
 - **Mastered word wrong (stage 5)** → drop to `points = 80` (stage 4, back to active), reset SM-2 fields to defaults, schedule `nextReview = +1 day`.
 - **First correct answer after reaching stage 5:** `applyMastered` is special-cased to skip SM-2 on this hit — it advances `repetition` 0→1 but **keeps the 60-day initial mastered interval**. Without this, SM-2 with `q=5, repetition=0` would set `interval=1`, throwing away the long-mastered reward. Subsequent correct answers go through normal `sm2()`.
-- **`preview` (study) sub-cap:** the `preview` quiz type grants `+1 pt` per view but is capped at `PREVIEW_DAILY_CAP = 10` pts per word per day (tracked in `previewAccumulatedToday`). The user **cannot fully close the 20-pt daily cap by previewing alone** — the remaining 10 pts must come from real quizzes, so stage-up still requires recall. Preview does not bump `successCount` (it is study, not recall) and is rendered by `<quiz-preview>` which always fires `{ correct: true, studied: true }`. In pages, `studied` answers skip `playCorrect`/`playWrong`/vibrate and are recorded as **neutral** reviews (`reviewed++`, `xp++`, but no `correct`/`wrong` bump → accuracy chart stays honest).
+- **`preview` (study) sub-cap:** grants `+1 pt` per view, at most 10 per word per stage, even across days. At least 10 points must come from recall exercises. Preview does not increment `successCount`; `{ correct: true, studied: true }` records a neutral review with XP and no accuracy or sound feedback.
 
 ### Stage-up interval table (active phase)
 
@@ -327,17 +328,17 @@ export function sm2(card, q) {
 | Correct | `5` |
 | Wrong | `2` |
 
-### Entry point: `recordQuizResult(wordId, quizType, correct)`
+### Entry point: `saveQuizAttempt(word, quizType, answer, mode, startedAt)`
 
-Single public function called by `/learn` and `/repeat`. Handles both phases:
+`quiz-attempt.js` saves the answer when submitted; feedback and advancing the card are separate. Learn/repeat update `progress` and `stats` in one Dexie transaction. Practice writes only `stats`; skipping an unheard recording writes neither table. The SRS update follows these steps:
 
-1. Open a Dexie `rw` transaction over `progress`.
+1. Reuse the session attempt transaction; the standalone `recordQuizResult` opens its own `progress` transaction.
 2. Load progress (or `createProgress(wordId)`).
 3. If `isMastered(progress)` → mastered path (`applyMastered` → either SM-2 progression or drop to stage 4).
 4. Else → active path: `normalizeProgress` (handles day rollover), then `applyActive(quizType, correct)` which raises/lowers `accumulatedToday` against the daily cap and triggers `stage-up` / `mastered` / `reset-to-new` as needed.
 5. Persist, invalidate the `progress` cache, return `{ progress, event }` where `event` ∈ `progress | stage-up | mastered | reset-to-new | reset-to-active | no-op-cap-reached`.
 
-Pages then feed the event into `stats.recordReview` for gamification and into `achievements.checkAndUnlockAchievements`.
+Achievements run in the background. Retry a failed save on the same card; an aborted transaction has not written either record.
 
 ---
 
@@ -365,7 +366,7 @@ The app has **three independent modes**, each with its own page. The user picks 
 
 ### `/quiz` — free practice (sandbox)
 
-- User picks level (CEFR or "all"), range ("learned only" or "all"), quiz type.
+- User picks level (CEFR or "all"), range ("learned only" or "all"), quiz type and size (5 by default, 10/15/20 also available). Smaller pools use their actual size.
 - **Does NOT touch `progress` table** — only `stats.recordReview({ correct, isNew: false, xp, audio, speed })` and `stats.addSessionBonus(25)` at the end.
 
 ### Streak check
@@ -388,7 +389,7 @@ On Dashboard load (`refreshStreakOnVisit` in `docs/src/services/streak.js`):
 
 ## 8. Quiz Types
 
-Nine test types (rows 1–9) are available at every stage; the user picks freely per session. A tenth mode — `preview` — is a study step (no recall) that earns a small per-day sub-cap of SRS pts and is available only in `/learn` and `/repeat` (rendered as a wide "Ознакомление" CTA above the 3×3 selector grid).
+Nine test types (rows 1–9) are available at every stage; the user picks freely per session. A tenth mode — `preview` — is a study step (no recall) with a per-stage allowance, available in `/learn` and `/repeat` above the quiz selector.
 
 | # | Key | Stimulus → Response | Component | Difficulty | SRS Pts |
 |---|---|---|---|---|---|
@@ -401,7 +402,7 @@ Nine test types (rows 1–9) are available at every stage; the user picks freely
 | 7 | `type-in` | L1 translation → EN word (typed) | `<quiz-input>` | hard | 20 |
 | 8 | `cloze` | Example with blank (typed) | `<quiz-cloze>` (input mode) | hard | 20 |
 | 9 | `audio-type-in` | 🔊 audio → EN word (typed) | `<quiz-input>` + audio | hard | 20 |
-| — | `preview` | Study card: word + type + level + phonetic + audio (US/UK) + translation + example, "Понятно" to advance | `<quiz-preview>` | study | 1 (sub-cap 10/day/word) |
+| — | `preview` | Study card: word + type + level + phonetic + audio (US/UK) + translation + example, "Понятно" to advance | `<quiz-preview>` | study | 1 (sub-cap 10/stage/word) |
 
 ### Component shared base
 
@@ -423,7 +424,7 @@ For multiple-choice quizzes (`en-to-l1`, `l1-to-en`, `audio-to-en`, `cloze-choic
 - Same CEFR level (mandatory filter).
 - Same `type` (part of speech) when possible, else any CEFR-level match.
 - Audio quizzes (`audio-to-en`): sort remaining candidates by **Levenshtein distance ≤ 3** from the correct word; fall back to preferred/learned pool if too few near-matches.
-- The pool is cached per `(activeLevels,type)` for 5 minutes; the progress index per day; call `invalidateDistractorCache()` if you need a hard reset.
+- The word pool is cached by level for five minutes. A committed answer updates that word’s entry in the progress index; dictionary replacements invalidate both caches. Audio choices exclude matching pronunciations; typed audio and letter assembly add meaning and context for detected homophones.
 
 ### Cloze fallback
 
@@ -437,7 +438,7 @@ If a word has no `examples[0]` or the word doesn't appear as `\b…\b` in its ex
 - `1`, `2`, `3`, `4` → select option (for choice quizzes).
 - `Enter` / `Space` → submit / continue.
 - `Esc` → skip (always announces the correct answer).
-- `A` (or local `Ф`/equivalent) → replay audio (on quizzes with `audio-url`).
+- `A` (or local `Ф`) → replay audio. In audio letter assembly, use `Shift+A` for replay after hearing the word so plain `A` can enter a letter.
 
 ### Special UI conventions
 
@@ -481,10 +482,10 @@ The router (`docs/src/router.js`) uses the History API:
 
 ### SW lifecycle
 
-- `install`: precache shell + data. `self.skipWaiting()`.
+- `install`: precache shell and study data; reuse the current dictionary cache when it already exists.
 - `activate`: delete old caches. `clients.claim()`.
 - `fetch`: route to appropriate strategy based on URL pattern.
-- **`updatefound` flow:** when a new SW is found, the page shows a toast "Доступно обновление"; user taps it → `postMessage("SKIP_WAITING")` → on `controllerchange` → `location.reload()`. This is the only way users see new versions cleanly.
+- **`updatefound` flow:** a new worker waits until the user applies the update. During a quiz, the update asks for confirmation before reloading; cancellation leaves the quiz active.
 
 ### iOS PWA meta
 
@@ -555,6 +556,8 @@ customElements.define('my-el', MyEl);
 - When a page mounts and there is any chance of fast repeat navigation, use the `_navToken` re-entrancy guard (see `app-shell.js#_navigateTo`) and the `active` flag pattern (`dashboard.js`, `learn.js`, `repeat.js`, `quiz.js`, `onboarding.js`, `dictionary.js`, `stats.js`, `settings.js`).
 
 ### CSS
+
+**Switchable visual styles.** `visualStyle` (`classic`, `orbit`, `aurora`, `workshop`) is independent of `theme` (`auto`, `light`, `dark`). To add a style, append its stable ID to `VISUAL_STYLES` in `docs/src/services/settings.js`, add its name to `settings.styles` in all three locales in `docs/src/services/i18n.js`, and add a `[data-visual-style="ID"]` recipe in `docs/styles/visual-styles.css`. Copy an existing recipe for the palette, display face, corners and illustration. The picker, live previews, persistence and offline CSS use that same registration. Keep decorative overrides out of quiz behavior and companion hitboxes. Check both color modes, system switching and a 320px-wide lesson with the companion open. Bump `APP_CACHE` when shipping updated styles.
 
 - All colors and spacing via CSS variables in `tokens.css`.
 - BEM-ish naming: `.quiz__option--correct`.

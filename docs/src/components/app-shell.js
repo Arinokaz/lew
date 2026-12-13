@@ -76,7 +76,7 @@ class AppShell extends HTMLElement {
             aria-label="${i18n.t("common.more")}">
             <lew-icon name="more" size="24"></lew-icon>
           </button>
-          <div class="app-header__menu" id="more-menu" role="menu" hidden>
+          <div class="app-header__menu" id="more-menu" hidden>
             ${moreNavHTML}
           </div>
         </div>
@@ -118,7 +118,7 @@ class AppShell extends HTMLElement {
   _navItemHTML(item, current) {
     const isActive =
       item.path === "/" ? current === "/" : current.startsWith(item.path);
-    return `<a href="${item.path}" data-link class="app-nav__item" data-path="${item.path}" data-i18n-key="${item.key}" role="menuitem"${
+    return `<a href="${item.path}" data-link class="app-nav__item" data-path="${item.path}" data-i18n-key="${item.key}"${
       isActive ? ' aria-current="page"' : ""
     }>
       <span class="app-nav__icon" aria-hidden="true"><lew-icon name="${item.icon}" size="24"></lew-icon></span>

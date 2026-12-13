@@ -1,6 +1,6 @@
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { rememberLesson, postcards, waterGarden } from "../docs/src/services/companion-memory.js";
+import { postcardWord, postcards, savePostcard, waterGarden } from "../docs/src/services/companion-memory.js";
 
 beforeEach(() => {
   const values = new Map();
@@ -22,19 +22,23 @@ test("the shared garden counts watering days, never taps or missed days", () => 
   assert.deepEqual(postcards(), []);
 });
 
-test("postcards require recall and preserve the first shared word of the day, including ID zero", () => {
+test("only one postcard is saved per day, when explicitly claimed", async () => {
   const day = "2026-12-01";
-  assert.equal(rememberLesson([{ ...recalled(0), studied: true }, { ...recalled(1), skipped: true }, { ...recalled(2), correct: false }], day), null);
+  const tomorrow = "2026-12-02";
+  assert.equal(postcardWord([{ ...recalled(0), studied: true }, { ...recalled(1), skipped: true }, { ...recalled(2), correct: false }], day), undefined);
+  assert.equal(postcardWord([recalled(0)], day).id, 0);
   assert.deepEqual(postcards(), []);
-  assert.equal(rememberLesson([recalled(0)], day).id, 0);
-  assert.equal(rememberLesson([recalled(1)], day), null);
-  assert.equal(rememberLesson([recalled(0), recalled(1)], "2026-12-09").id, 1);
-  assert.deepEqual(postcards(), [{ day, id: 0 }, { day: "2026-12-09", id: 1 }]);
+  assert.deepEqual(await Promise.all([savePostcard(0, day), savePostcard(1, day)]), ["saved", "already-saved"]);
+  assert.equal(postcardWord([recalled(1)], day), undefined);
+  assert.equal(postcardWord([recalled(0), recalled(1)], tomorrow).id, 1);
+  assert.equal(postcardWord([recalled(0)], tomorrow).id, 0);
+  assert.equal(await savePostcard(0, tomorrow), "saved");
+  assert.deepEqual(postcards(), [{ day, id: 0 }, { day: tomorrow, id: 0 }]);
 });
 
-test("only seven study days are retained; malformed local data never becomes a lookup", () => {
+test("only seven postcards are retained; malformed local data never becomes a lookup", async () => {
   localStorage.setItem("lew.companionPostcards", JSON.stringify([null, {}, { day: "?", id: 1 }]));
   assert.deepEqual(postcards(), []);
-  for (let i = 1; i <= 8; i++) rememberLesson([recalled(i)], `2026-12-0${i}`);
+  for (let i = 1; i <= 8; i++) await savePostcard(i, `2026-12-0${i}`);
   assert.deepEqual(postcards().map(card => card.id), [2, 3, 4, 5, 6, 7, 8]);
 });

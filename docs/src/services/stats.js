@@ -50,8 +50,7 @@ export async function recordReview({
   audio = false,
   speed = 0,
   neutral = false,
-} = {}) {
-  const today = todayKey();
+} = {}, today = todayKey()) {
   return db.transaction("rw", db.stats, async () => {
     const existing = normalizeStats((await db.stats.get(today)) || { date: today });
     existing.reviewed += 1;

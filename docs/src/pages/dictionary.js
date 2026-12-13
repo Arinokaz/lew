@@ -1,8 +1,7 @@
-import { getAllWords, getAllProgress } from "../services/db.js";
+import { getAllWords, getAllProgress, isImported } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
-import { isImported } from "../services/import.js";
 import { isNewWord } from "../services/srs.js";
 import { escapeHtml } from "../utils/html.js";
 import "../components/word-card.js";

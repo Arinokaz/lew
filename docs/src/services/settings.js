@@ -1,7 +1,10 @@
 import * as storage from "./storage.js";
 
+export const VISUAL_STYLES = Object.freeze(["classic", "orbit", "aurora", "workshop"]);
+
 export const DEFAULTS = Object.freeze({
   theme: "auto",
+  visualStyle: "classic",
   uiLang: "ru",
   translationLang: "ru",
   dailyNorm: 15,
@@ -16,6 +19,7 @@ export const DEFAULTS = Object.freeze({
 
 const KEY_MAP = {
   theme: "theme",
+  visualStyle: "visualStyle",
   uiLang: "uiLang",
   translationLang: "translationLang",
   dailyNorm: "dailyNorm",
@@ -38,12 +42,13 @@ function load() {
     if (stored === null || stored === undefined) continue;
     cache[key] = stored;
   }
+  if (!VISUAL_STYLES.includes(cache.visualStyle)) cache.visualStyle = DEFAULTS.visualStyle;
   return cache;
 }
 
 function save(key, value) {
   cache[key] = value;
-  storage.set(KEY_MAP[key], value);
+  return storage.set(KEY_MAP[key], value);
 }
 
 export function get(key) {
@@ -52,11 +57,12 @@ export function get(key) {
 
 export function set(key, value) {
   load();
-  save(key, value);
-  if (key === "uiLang" && typeof document !== "undefined") {
-    document.documentElement.lang = value;
-  }
+  if (key === "visualStyle" && !VISUAL_STYLES.includes(value)) value = DEFAULTS.visualStyle;
+  const saved = save(key, value);
+  if ((key === "visualStyle" || key === "theme") && typeof document !== "undefined") applyTheme();
+  if (key === "uiLang" && typeof document !== "undefined") applyLanguage();
   notifyChange(key, value);
+  return saved;
 }
 
 export function getAll() {
@@ -68,6 +74,7 @@ export function reset() {
   for (const lsKey of Object.values(KEY_MAP)) {
     storage.remove(lsKey);
   }
+  if (typeof document !== "undefined") applyTheme();
   for (const [key, value] of Object.entries(DEFAULTS)) {
     notifyChange(key, value);
   }
@@ -92,6 +99,7 @@ function notifyChange(key, value) {
 export function applyTheme() {
   const theme = get("theme");
   const root = document.documentElement;
+  root.dataset.visualStyle = get("visualStyle");
   if (theme === "dark") {
     root.setAttribute("data-theme", "dark");
     root.style.colorScheme = "dark";
@@ -102,6 +110,11 @@ export function applyTheme() {
     root.removeAttribute("data-theme");
     root.style.colorScheme = "light dark";
   }
+}
+
+export function applyLanguage() {
+  const lang = get("uiLang");
+  document.documentElement.lang = lang === "ua" ? "uk" : lang;
 }
 
 export const CEFR_LEVELS = ["A1", "A2", "B1", "B2", "C1"];

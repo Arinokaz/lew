@@ -1,28 +1,23 @@
-import db from "../services/db.js";
+import db, { isImported } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import {
-  recordQuizResult,
   normalizeProgress,
   getDailyLearnPool,
   getDebtByLevel,
 } from "../services/srs.js";
-import { isImported } from "../services/import.js";
-import { ensureTodayStats, recordReview, addSessionBonus } from "../services/stats.js";
-import { checkAndUnlockAchievements } from "../services/achievements.js";
+import { ensureTodayStats, addSessionBonus } from "../services/stats.js";
 import {
   buildQuiz,
   QUIZ_TYPES,
-  xpForQuizType,
-  invalidateDistractorCache,
 } from "../services/quiz-factory.js";
-import { playCorrect, playWrong, vibrate } from "../services/audio.js";
-import { toast, toastError, toastSuccess } from "../components/toast.js";
+import { toastError } from "../components/toast.js";
 import { shuffleInPlace } from "../services/random.js";
 import { escapeHtml } from "../utils/html.js";
 import { renderQuizSelector, bindQuizSelector } from "../quiz-selector.js";
 import { setQuizActive } from "../quiz-state.js";
+import { bindQuizAnswer } from "../quiz-session.js";
 import { showSessionResult } from "../components/session-result.js";
 import "../components/quiz-choice.js";
 import "../components/quiz-letters.js";
@@ -166,10 +161,11 @@ async function runSession(outlet, pool, translationLang, quizType, dailyNorm, ac
     const idx = items.findIndex((it) => !it.seenInSession);
     if (idx === -1) {
       const minutes = Math.max(1, Math.round((Date.now() - sessionStart) / 60000));
-      await addSessionBonus(SESSION_BONUS, minutes);
+      const bonus = answers.some(answer => !answer.unavailable) ? SESSION_BONUS : 0;
+      if (bonus) await addSessionBonus(bonus, minutes);
       if (!isActive()) return;
       setQuizActive(false);
-      showSessionResult(outlet, answers, SESSION_BONUS, i18n.t("learn.repeatSession"), () => {
+      showSessionResult(outlet, answers, bonus, i18n.t("learn.repeatSession"), () => {
         if (!isActive()) return;
         setQuizActive(true);
         shuffleInPlace(items);
@@ -242,74 +238,5 @@ function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) 
   }
   mountEl.appendChild(quizEl);
 
-  const cardStartMs = Date.now();
-  let speed = 0;
-  let answering = false;
-  quizEl.setOnAnswer(async ({ correct, skipped, studied }) => {
-    if (answering || !isActive()) return;
-    answering = true;
-    try {
-      if (skipped) {
-        onResult({ wordId: word.id, correct: false, skipped: true, isNew: true, quizType });
-        return;
-      }
-      let event, updatedProgress, pts;
-      try {
-        ({ event, progress: updatedProgress, pointsEarned: pts } = await recordQuizResult(word.id, quizType, correct));
-      } catch (e) {
-        console.error("[learn] recordQuizResult", e);
-        toastError(i18n.t("common.error"));
-        /* Treat as silent skip — don't penalise the user for IDB failure; surface toast for retry */
-        if (!isActive()) return;
-        onResult({ wordId: word.id, correct, skipped: true, isNew: true, quizType });
-        return;
-      }
-      invalidateDistractorCache();
-      item.progress = updatedProgress;
-      const xp = xpForQuizType(quizType, correct);
-      const stageUp = event === "stage-up" || event === "mastered";
-      const elapsedSec = Math.max(1, Math.round((Date.now() - cardStartMs) / 1000));
-      if (correct && !studied) speed = Math.round((60 / elapsedSec) * 10) / 10;
-      if (event === "reset-to-new") {
-        toast(i18n.t("quiz.resetToNew"), { kind: "warn", duration: 4000 });
-      } else if (event === "reset-to-active") {
-        toast(i18n.t("quiz.resetToActive"), { kind: "warn", duration: 4000 });
-      }
-      try {
-        await recordReview({
-          correct,
-          isNew: stageUp,
-          minutes: 0,
-          xp,
-          pointsEarned: pts,
-          stageUp,
-          neutral: !!studied,
-          audio: quizType.includes("audio"),
-          speed,
-        });
-      } catch (e) {
-        console.error("[learn] recordReview", e);
-      }
-      if (!studied) {
-        if (correct) {
-          playCorrect();
-          vibrate(8);
-        } else {
-          playWrong();
-          vibrate(100);
-        }
-      }
-      try {
-        const newAchievements = await checkAndUnlockAchievements();
-        for (const a of newAchievements) {
-          toastSuccess(`🏆 ${a.title}`);
-        }
-      } catch (e) {
-        console.error("[learn] checkAndUnlockAchievements", e);
-      }
-      onResult({ wordId: word.id, correct, isNew: true, quizType, xp, event, studied: !!studied });
-    } finally {
-      answering = false;
-    }
-  });
+  bindQuizAnswer(quizEl, word, quizType, "learn", onResult, isActive);
 }

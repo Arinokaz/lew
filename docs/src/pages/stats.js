@@ -1,6 +1,6 @@
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
-import { isImported } from "../services/import.js";
+import { isImported } from "../services/db.js";
 import { computeStats, getAllAchievements } from "../services/achievements.js";
 import { getLast7DaysStats } from "../services/stats.js";
 import { escapeHtml } from "../utils/html.js";

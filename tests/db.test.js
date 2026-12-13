@@ -33,6 +33,34 @@ before(async () => {
 });
 
 describe("db + SRS integration", () => {
+  test("v3 migration and old backups upgrade word content without changing progress", async () => {
+    const { default: db } = await import("../docs/src/services/db.js");
+    const { default: Dexie } = await import("../docs/src/vendor/dexie.min.mjs");
+    const { importFromJson } = await import("../docs/src/services/backup.js");
+    await db.delete();
+    const old = new Dexie("lew");
+    old.version(3).stores({
+      words: "id, word, level, type", progress: "wordId, nextReview, lastReview, points, lastTouchedDate",
+      stats: "date", achievements: "id, unlockedAt",
+    });
+    const word = { id: 36, word: "accompany", type: "verb", level: "B2", audio: { us_mp3: "voice.mp3" },
+      translations: { ru: "сопровождать", ua: "супроводжувати" }, examples: [{ en: "She accompanied her friend." }] };
+    const progress = { wordId: 36, points: 40, accumulatedToday: 5, nextReview: 12345 };
+    await old.words.put(word);
+    await old.progress.put(progress);
+    old.close();
+    await db.open();
+    const updated = await db.words.get(36);
+    assert.match(updated.examples[0].en, /\baccompany\b/);
+    assert.deepEqual(updated.audio, word.audio);
+    assert.deepEqual(await db.progress.get(36), progress);
+    const backup = JSON.stringify({ data: { words: [word], progress: [progress], stats: [], achievements: [] } });
+    for (const replace of [false, true]) {
+      await importFromJson(backup, { replace });
+      assert.deepEqual(await db.words.get(36), updated);
+      assert.deepEqual(await db.progress.get(36), progress);
+    }
+  });
   test("a failed merge rolls back writes to earlier backup tables", async () => {
     const db = (await import("../docs/src/services/db.js")).default;
     const { importFromJson } = await import("../docs/src/services/backup.js");
@@ -42,6 +70,62 @@ describe("db + SRS integration", () => {
       words: [{ ...word, word: "after" }], progress: [{}],
     } })));
     assert.deepEqual(await db.words.get(word.id), word);
+  });
+
+  test("backup validates before replacing and restores preferences and postcards", async () => {
+    const db = (await import("../docs/src/services/db.js")).default;
+    const { exportToJson, importFromJson } = await import("../docs/src/services/backup.js");
+    const settings = await import("../docs/src/services/settings.js");
+    const word = { id: 8000, word: "bread", level: "A1", type: "noun" };
+    await db.words.put(word);
+    settings.set("visualStyle", "orbit");
+    const cards = [{ id: word.id, day: todayKey() }];
+    localStorage.setItem("lew.companionPostcards", JSON.stringify(cards));
+    const backup = await exportToJson();
+    assert.deepEqual(backup.data.preferences.companionPostcards, cards);
+    const data = { words: [word], progress: [], stats: [], achievements: [] };
+    for (const payload of [
+      { version: 999, data },
+      { data: { ...data, words: [] } },
+      { data: { ...data, words: [{ ...word, word: 23 }] } },
+      { data: { ...data, words: [word, word] } },
+      { data: { ...data, progress: [{ wordId: 99 }] } },
+    ]) {
+      await assert.rejects(importFromJson(JSON.stringify(payload), { replace: true }));
+      assert.deepEqual(await db.words.get(word.id), word);
+    }
+    settings.set("visualStyle", "classic");
+    localStorage.removeItem("lew.companionPostcards");
+    assert.equal((await importFromJson(JSON.stringify(backup), { replace: true })).preferencesRestored, true);
+    assert.equal(settings.get("visualStyle"), "orbit");
+    assert.deepEqual(JSON.parse(localStorage.getItem("lew.companionPostcards")), cards);
+    settings.reset();
+  });
+
+  test("quiz attempts roll back SRS if stats fail, retry once, and skip inaudible cards without grading", async () => {
+    const db = (await import("../docs/src/services/db.js")).default;
+    const { saveQuizAttempt } = await import("../docs/src/services/quiz-attempt.js");
+    const word = { id: 777, word: "apple" };
+    const original = db.stats.put;
+    db.stats.put = async () => { throw new Error("failed to write stats"); };
+    try {
+      await assert.rejects(saveQuizAttempt(word, "type-in", { correct: true }, "learn", Date.now()));
+      assert.equal(await db.progress.get(word.id), undefined);
+      assert.equal(await db.stats.get(todayKey()), undefined);
+    } finally {
+      db.stats.put = original;
+    }
+    const saved = await saveQuizAttempt(word, "type-in", { correct: true }, "learn", Date.now());
+    assert.equal(saved.progress.points, 20);
+    assert.equal((await db.stats.get(todayKey())).correct, 1);
+    const progress = await db.progress.get(word.id);
+    const stats = await db.stats.get(todayKey());
+    for (const mode of ["learn", "repeat", "practice"]) {
+      const skipped = await saveQuizAttempt(word, "audio-type-in", { correct: false, skipped: true, unavailable: true }, mode, Date.now());
+      assert.equal(skipped.xp, 0);
+    }
+    assert.deepEqual(await db.progress.get(word.id), progress);
+    assert.deepEqual(await db.stats.get(todayKey()), stats);
   });
 
   test("old or malformed daily counters remain numeric when reviewed and charted", async () => {

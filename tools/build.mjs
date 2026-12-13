@@ -43,7 +43,7 @@ async function main() {
   });
 
   await build({
-    entryPoints: [`${PUBLIC}/styles/components.css`, `${PUBLIC}/styles/companion.css`, `${PUBLIC}/styles/base.css`, `${PUBLIC}/styles/tokens.css`],
+    entryPoints: readdirSync(`${PUBLIC}/styles`).filter(name => name.endsWith(".css")).map(name => `${PUBLIC}/styles/${name}`),
     bundle: true,
     minify: true,
     outdir: `${OUT}/styles`,
@@ -61,14 +61,18 @@ async function main() {
     writeFileSync(dst, data);
   }
 
+  const worker = readFileSync(`${PUBLIC}/service-worker.js`, "utf8")
+    .replace(/^(const APP_CACHE = "[^"]+)";/m, '$1-bundle";')
+    .replace(/^[ \t]*"\.\/src\/[^\n"]+",\r?\n/gm, "")
+    .replace("const APP_SHELL = [", 'const APP_SHELL = [\n  "./lew.bundle.js",');
   await build({
-    entryPoints: [`${PUBLIC}/service-worker.js`],
-    bundle: false,
+    stdin: { contents: worker, sourcefile: "service-worker.js" },
     minify: true,
     outfile: `${OUT}/service-worker.js`,
   });
 
   const indexHtml = readFileSync(`${PUBLIC}/index.html`, "utf8")
+    .replace(/^[ \t]*<link rel="modulepreload" href="\.\/src\/[^\n"]+" \/>\r?\n/gm, "")
     .replace(/<script type="module" src="\.\/src\/app\.js"><\/script>/, '<script type="module" src="./lew.bundle.js"></script>');
 
   writeFileSync(`${OUT}/index.html`, indexHtml);

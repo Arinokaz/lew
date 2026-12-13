@@ -1,17 +1,12 @@
-import db from "./db.js";
+import { getAllWords, getProgressIndex, getWordsByLevel, invalidateCache } from "./db.js";
 import { todayKey } from "./date.js";
 import { levenshtein, shuffle } from "./random.js";
 import { PREVIEW_QUIZ_TYPE } from "./srs.js";
+import { maskHeadword } from "../utils/text.js";
 import * as settings from "./settings.js";
 import * as i18n from "./i18n.js";
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
-const _distractorCache = new Map();
-const _progressIndexCache = { today: null, map: new Map() };
-
-function regexEscape(str) {
-  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const pronunciationIndexes = new WeakMap();
 
 function escapeHtml(str) {
   return String(str)
@@ -22,71 +17,27 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
-function getCached(key) {
-  const entry = _distractorCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.ts > CACHE_TTL_MS) {
-    _distractorCache.delete(key);
-    return null;
-  }
-  return entry.words;
-}
-
-function setCached(key, words) {
-  if (_distractorCache.size > 64) {
-    const oldest = _distractorCache.keys().next().value;
-    if (oldest) _distractorCache.delete(oldest);
-  }
-  _distractorCache.set(key, { words, ts: Date.now() });
-}
-
-async function getPool(word, activeLevels) {
-  if (activeLevels?.length && !activeLevels.includes(word.level)) {
-    return [];
-  }
-  const key = word.level;
-  let pool = getCached(key);
-  if (!pool) {
-    pool = await db.words
-      .where("level")
-      .equals(word.level)
-      .toArray();
-    setCached(key, pool);
-  }
-  return pool;
-}
-
-async function getProgressIndex() {
-  const today = todayKey();
-  if (_progressIndexCache.today === today && _progressIndexCache.map.size > 0) {
-    return _progressIndexCache.map;
-  }
-  const all = await db.progress.toArray();
-  const map = new Map();
-  for (const p of all) {
-    map.set(p.wordId, p);
-  }
-  _progressIndexCache.today = today;
-  _progressIndexCache.map = map;
-  return map;
-}
-
 export function invalidateDistractorCache() {
-  _distractorCache.clear();
-  _progressIndexCache.today = null;
-  _progressIndexCache.map = new Map();
+  invalidateCache("words");
+  invalidateCache("progress");
 }
 
-export { escapeHtml, regexEscape };
+export { escapeHtml };
+export { regexEscape } from "../utils/text.js";
 
 async function choiceOptions(word, activeLevels, label = w => w.word, audio = false) {
-  const pool = await getPool(word, activeLevels);
-  const progressMap = await getProgressIndex();
+  const pool = activeLevels?.length && !activeLevels.includes(word.level) ? [] : await getWordsByLevel(word.level);
+  const progressMap = pool.length ? await getProgressIndex() : new Map();
   const today = todayKey();
+  const accent = audio ? audioAccent(word) : null;
+  const sound = accent && pronunciation(word, accent);
+  const audioUrl = accent && audioFor(word, accent);
   const candidates = [];
   for (const other of shuffle(pool)) {
     const progress = progressMap.get(other.id);
     if (other.word === word.word || progress?.lastTouchedDate === today) continue;
+    if (accent && ((sound && pronunciation(other, accent) === sound) ||
+      (audioUrl && audioFor(other, accent) === audioUrl))) continue;
     candidates.push({
       text: label(other),
       distance: audio ? Math.min(4, levenshtein(word.word, other.word)) : 0,
@@ -107,11 +58,45 @@ function getTranslation(word, lang) {
   return word.translations?.[lang] || word.translations?.ru || "";
 }
 
-function quizAudioUrl(word) {
+function audioFor(word, accent) {
+  return word.audio?.[`${accent}_mp3`] || word.audio?.[`${accent}_ogg`] || "";
+}
+
+function audioAccent(word) {
   const first = settings.get("accent") === "uk" ? "uk" : "us";
-  const other = first === "uk" ? "us" : "uk";
-  return word.audio?.[`${first}_mp3`] || word.audio?.[`${first}_ogg`] ||
-    word.audio?.[`${other}_mp3`] || word.audio?.[`${other}_ogg`] || "";
+  return audioFor(word, first) ? first : first === "uk" ? "us" : "uk";
+}
+
+function quizAudioUrl(word) {
+  return audioFor(word, audioAccent(word));
+}
+
+function pronunciation(word, accent) {
+  return word.phonetics?.[accent]?.replace(/[/ˈˌ\s]/g, "") || "";
+}
+
+async function audioPrompt(word, lang, quizType) {
+  const title = i18n.t(`quizType.${quizType}`);
+  const accent = audioAccent(word);
+  const sound = pronunciation(word, accent);
+  if (!sound) return title;
+  const words = await getAllWords();
+  let groups = pronunciationIndexes.get(words);
+  if (!groups) {
+    groups = new Map();
+    for (const item of words) {
+      for (const variant of ["us", "uk"]) {
+        const key = `${variant}:${pronunciation(item, variant)}`;
+        if (!groups.has(key)) groups.set(key, new Set());
+        groups.get(key).add(item.word);
+      }
+    }
+    pronunciationIndexes.set(words, groups);
+  }
+  const peers = groups.get(`${accent}:${sound}`);
+  if (!peers || (peers.size === 1 && peers.has(word.word))) return title;
+  const context = [getTranslation(word, lang), maskHeadword(word.examples?.[0]?.en, word.word)].filter(Boolean);
+  return context.length ? `${title} — ${context.join(" · ")}` : title;
 }
 
 function quizSpec(tag, attrs) {
@@ -119,10 +104,11 @@ function quizSpec(tag, attrs) {
 }
 
 export async function quizEnToL1(word, lang, activeLevels) {
+  const { headwordPrompt } = await import("./learning-card.js");
   const correctTr = getTranslation(word, lang);
   const options = await choiceOptions(word, activeLevels, w => getTranslation(w, lang));
   return quizSpec("quiz-choice", {
-    prompt: word.word,
+    prompt: headwordPrompt(word),
     options: JSON.stringify(options),
     "correct-index": String(options.indexOf(correctTr)),
     "word-type": word.type || "",
@@ -130,7 +116,8 @@ export async function quizEnToL1(word, lang, activeLevels) {
 }
 
 export async function quizL1ToEn(word, lang, activeLevels) {
-  const translation = getTranslation(word, lang);
+  const { translationPrompt } = await import("./learning-card.js");
+  const translation = translationPrompt(word, lang);
   const options = await choiceOptions(word, activeLevels);
   return quizSpec("quiz-choice", {
     prompt: translation,
@@ -152,9 +139,11 @@ export async function quizAudioToEn(word, lang, activeLevels) {
 }
 
 export async function quizTileL1En(word, lang, mode = "l1") {
+  const prompt = mode === "audio" ? await audioPrompt(word, lang, "tile-audio-en")
+    : (await import("./learning-card.js")).translationPrompt(word, lang);
   const extra = Math.min(4, Math.max(2, Math.floor(word.word.length / 4)));
   return quizSpec("quiz-letters", {
-    prompt: mode === "audio" ? i18n.t("quizType.tile-audio-en") : getTranslation(word, lang),
+    prompt,
     target: word.word,
     extra: String(extra),
     "word-type": word.type || "",
@@ -167,8 +156,9 @@ export async function quizTileAudioEn(word, lang) {
 }
 
 export async function quizTypeIn(word, lang) {
+  const { translationPrompt } = await import("./learning-card.js");
   return quizSpec("quiz-input", {
-    prompt: getTranslation(word, lang),
+    prompt: translationPrompt(word, lang),
     target: word.word,
     "word-type": word.type || "",
   });
@@ -176,7 +166,7 @@ export async function quizTypeIn(word, lang) {
 
 export async function quizAudioTypeIn(word, lang) {
   return quizSpec("quiz-input", {
-    prompt: i18n.t("quizType.audio-type-in"),
+    prompt: await audioPrompt(word, lang, "audio-type-in"),
     target: word.word,
     "audio-url": quizAudioUrl(word),
     "word-type": word.type || "",
@@ -186,15 +176,14 @@ export async function quizAudioTypeIn(word, lang) {
 export async function quizCloze(word, lang) {
   const example = word.examples?.[0];
   if (!example) return quizTypeIn(word, lang);
-  const sentence = example.en;
-  const escaped = regexEscape(word.word);
-  const regex = new RegExp(`\\b${escaped}\\b`, "i");
-  const masked = sentence.replace(regex, "___");
-  if (masked === sentence) return quizTypeIn(word, lang);
+  const masked = maskHeadword(example.en, word.word);
+  if (!masked) return quizTypeIn(word, lang);
   const translation = example[lang] || example.ru || "";
+  const { spellingHint } = await import("./learning-card.js");
+  const hint = spellingHint(word, lang);
   return quizSpec("quiz-cloze", {
     sentence: masked,
-    translation,
+    translation: hint ? `${translation} (${hint})` : translation,
     target: word.word,
     "word-type": word.type || "",
   });
@@ -203,11 +192,8 @@ export async function quizCloze(word, lang) {
 export async function quizClozeChoice(word, lang, activeLevels) {
   const example = word.examples?.[0];
   if (!example) return quizEnToL1(word, lang, activeLevels);
-  const sentence = example.en;
-  const escaped = regexEscape(word.word);
-  const regex = new RegExp(`\\b${escaped}\\b`, "i");
-  const masked = sentence.replace(regex, "___");
-  if (masked === sentence) return quizEnToL1(word, lang, activeLevels);
+  const masked = maskHeadword(example.en, word.word);
+  if (!masked) return quizEnToL1(word, lang, activeLevels);
   const translation = example[lang] || example.ru || "";
   const options = await choiceOptions(word, activeLevels);
   return quizSpec("quiz-cloze", {

@@ -1,5 +1,6 @@
 import { escapeHtml } from "../utils/html.js";
 import * as i18n from "../services/i18n.js";
+import { playAudioUrl } from "../services/audio.js";
 
 export class BaseQuizElement extends HTMLElement {
   constructor() {
@@ -7,18 +8,24 @@ export class BaseQuizElement extends HTMLElement {
     this._answered = false;
     this._onAnswer = null;
     this._answerTimer = null;
+    this._audioTimer = null;
+    this._audioRequest = 0;
   }
 
   disconnectedCallback() {
     this._cleanupKeys();
+    clearTimeout(this._audioTimer);
+    this._audioController?.abort();
+    this._audioRequest += 1;
     if (this._answerTimer) {
       clearTimeout(this._answerTimer);
       this._answerTimer = null;
     }
   }
 
-  setOnAnswer(fn) {
+  setOnAnswer(fn, advance) {
     this._onAnswer = fn;
+    this._onAdvance = advance;
   }
 
   _installKeyHandler(handler) {
@@ -39,8 +46,67 @@ export class BaseQuizElement extends HTMLElement {
     }
   }
 
+  _hasAudio() {
+    return this.hasAttribute("audio-url");
+  }
+
+  _canAnswer() {
+    return !this._answered && (!this._hasAudio() || this._heardAudio);
+  }
+
+  _bindAudio() {
+    const replay = this.querySelector('[data-action="replay"]');
+    if (!replay) return;
+    replay.addEventListener("click", () => this._playAudio());
+    this._syncAudioGate();
+  }
+
+  _syncAudioGate() {
+    if (!this._hasAudio() || this._answered) return;
+    const locked = !this._heardAudio;
+    for (const control of this.querySelectorAll(".quiz__option, .quiz-input__field, .tile-builder__tile, [data-action=submit]")) {
+      if (locked && !control.disabled) {
+        control.disabled = true;
+        control.dataset.audioLocked = "";
+      } else if (!locked && control.hasAttribute("data-audio-locked")) {
+        control.disabled = false;
+        delete control.dataset.audioLocked;
+      }
+    }
+    const status = this.querySelector(".quiz__audio-status");
+    if (status) {
+      status.textContent = this._audioState ? i18n.t(`quiz.${this._audioState}`) : i18n.t("quiz.audioFirst");
+    }
+    const replay = this.querySelector('[data-action="replay"]');
+    if (replay) replay.setAttribute("aria-disabled", String(this._audioState === "audioLoading"));
+  }
+
+  _playAudio() {
+    if (this._answered || this._audioState === "audioLoading") return;
+    this._audioState = "audioLoading";
+    this._syncAudioGate();
+    this._audioController?.abort();
+    const controller = new AbortController();
+    this._audioController = controller;
+    const request = ++this._audioRequest;
+    const finish = (played) => {
+      if (request !== this._audioRequest || !this.isConnected || this._answered) return;
+      this._audioRequest += 1;
+      clearTimeout(this._audioTimer);
+      this._heardAudio ||= played;
+      this._audioState = played ? "audioReady" : this._heardAudio ? "audioReplayError" : "audioUnavailable";
+      this._syncAudioGate();
+    };
+    this._audioTimer = setTimeout(() => {
+      controller.abort();
+      finish(false);
+    }, 5000);
+    playAudioUrl(this.getAttribute("audio-url"), { signal: controller.signal }).then(finish);
+  }
+
   _handleSkip() {
     if (this._answered) return;
+    this._answered = true;
     this._announceResult(false, this._target || "");
     this._fire({ correct: false, skipped: true }, true);
   }
@@ -51,29 +117,50 @@ export class BaseQuizElement extends HTMLElement {
       this.dispatchEvent(new CustomEvent("lew:answer-feedback", { bubbles: true, detail: { correct: payload.correct } }));
     }
     this._cleanupKeys();
-    const delay = skipped || payload.studied ? 0 : 500;
-    const fire = () => {
-      if (this._onAnswer) this._onAnswer({ ...payload, skipped: !!skipped });
+    this._audioController?.abort();
+    const detail = { ...payload, skipped, unavailable: skipped && this.hasAttribute("audio-url") && !this._heardAudio };
+    const start = performance.now();
+    const advance = (result) => {
+      if (this.isConnected) this._onAdvance?.(result);
     };
-    if (!payload.correct && !skipped) {
-      const next = document.createElement("button");
+    this.querySelectorAll("button, input").forEach(control => { control.disabled = true; });
+    const showResultAction = (label, action) => {
+      const next = this.querySelector(".quiz__continue") || document.createElement("button");
       next.type = "button";
       next.className = "btn quiz__continue";
-      next.textContent = i18n.t("quiz.continue");
-      this.querySelectorAll("button, input").forEach(control => { control.disabled = true; });
-      this.firstElementChild.appendChild(next);
-      next.addEventListener("click", () => { next.disabled = true; fire(); }, { once: true });
-      next.focus();
-      return;
-    }
-    if (delay > 0) {
-      this._answerTimer = setTimeout(() => {
-        this._answerTimer = null;
-        fire();
-      }, delay);
-    } else {
-      fire();
-    }
+      next.textContent = i18n.t(label);
+      next.disabled = !action;
+      next.onclick = action && (() => { next.disabled = true; action(); });
+      if (!next.isConnected) this.firstElementChild.appendChild(next);
+      if (action && !document.querySelector('[aria-modal="true"]')) next.focus({ preventScroll: true });
+    };
+    const needsContinue = !payload.correct && !skipped;
+    const save = async () => {
+      let result;
+      try {
+        result = await this._onAnswer?.(detail);
+      } catch (error) {
+        console.error("[quiz] save answer", error);
+        if (this.isConnected) showResultAction("quiz.retrySave", save);
+        return;
+      }
+      if (!this.isConnected) return;
+      if (needsContinue) {
+        showResultAction("quiz.continue", () => advance(result));
+        return;
+      }
+      const delay = 500 - (performance.now() - start);
+      if (skipped || payload.studied || delay <= 0) {
+        advance(result);
+      } else {
+        this._answerTimer = setTimeout(() => {
+          this._answerTimer = null;
+          advance(result);
+        }, delay);
+      }
+    };
+    if (needsContinue) showResultAction("quiz.continue", null);
+    save();
   }
 
   _disableInputs() {}

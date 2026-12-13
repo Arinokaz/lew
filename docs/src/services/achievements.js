@@ -1,4 +1,4 @@
-import db from "./db.js";
+import db, { getWordLevels } from "./db.js";
 import { getStreak } from "./streak.js";
 import { todayKey } from "./date.js";
 import { normalizeStats } from "./stats.js";
@@ -34,9 +34,7 @@ const LEVEL_TOTALS = {
 };
 
 export async function computeStats() {
-  const progresses = await db.progress.toArray();
-  const words = await db.words.toArray();
-  const wordMap = new Map(words.map((w) => [w.id, w]));
+  const [progresses, levels, stats] = await Promise.all([db.progress.toArray(), getWordLevels(), db.stats.toArray()]);
 
   const byLevel = { A1: 0, A2: 0, B1: 0, B2: 0, C1: 0 };
   const activeByLevel = { A1: 0, A2: 0, B1: 0, B2: 0, C1: 0 };
@@ -45,15 +43,15 @@ export async function computeStats() {
   let totalActivated = 0;
 
   for (const p of progresses) {
-    const w = wordMap.get(p.wordId);
-    if (!w) continue;
+    const level = levels.get(p.wordId);
+    if (level === undefined) continue;
     const pts = p.points || 0;
-    if (Object.hasOwn(byLevel, w.level)) {
+    if (Object.hasOwn(byLevel, level)) {
       if (pts >= 100) {
-        byLevel[w.level] += 1;
+        byLevel[level] += 1;
         totalMastered += 1;
       } else if (pts > 0) {
-        activeByLevel[w.level] += 1;
+        activeByLevel[level] += 1;
       }
     }
     if (pts >= 20) {
@@ -64,7 +62,7 @@ export async function computeStats() {
     }
   }
 
-  const allStats = (await db.stats.toArray()).map(normalizeStats);
+  const allStats = stats.map(normalizeStats);
   let totalXP = 0;
   let totalMinutes = 0;
   let totalCorrect = 0;

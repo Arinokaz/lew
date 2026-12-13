@@ -3,6 +3,7 @@ import * as settings from "./settings.js";
 let _enabled = null;
 let _audioCtx = null;
 let _sharedAudio = null;
+let _playRequest = 0;
 let _listeners = new Set();
 
 export function isSoundEnabled() {
@@ -46,14 +47,21 @@ export function onAudioState(fn) {
   return () => _listeners.delete(fn);
 }
 
-export async function playAudioUrl(url) {
-  if (!url) return false;
+export async function playAudioUrl(url, { signal } = {}) {
+  if (!url || signal?.aborted) return false;
   try {
     const audio = ensureAudio();
     if (!audio) return false;
+    const request = ++_playRequest;
+    signal?.addEventListener("abort", () => {
+      if (request !== _playRequest) return;
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
+    }, { once: true });
     audio.src = url;
     await audio.play();
-    return true;
+    return request === _playRequest && !signal?.aborted;
   } catch (e) {
     return false;
   }

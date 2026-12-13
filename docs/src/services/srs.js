@@ -89,8 +89,7 @@ export function createProgress(wordId) {
   };
 }
 
-export function normalizeProgress(progress) {
-  const today = todayKey();
+export function normalizeProgress(progress, today = todayKey()) {
   const base = {
     wordId: progress?.wordId,
     EF: safeNumber(progress?.EF, DEFAULT_EF),
@@ -119,9 +118,13 @@ export function normalizeProgress(progress) {
   if (base.previewAccumulatedToday > PREVIEW_DAILY_CAP) base.previewAccumulatedToday = PREVIEW_DAILY_CAP;
   if (base.lastTouchedDate && base.lastTouchedDate !== today) {
     base.pointsAtIntervalStart = base.points;
-    base.accumulatedToday = 0;
+    // A full balance marks yesterday's completed stage. Partial balances,
+    // including the preview allowance already used, belong to the same stage.
+    if (base.accumulatedToday === DAILY_CAP) {
+      base.accumulatedToday = 0;
+      base.previewAccumulatedToday = 0;
+    }
     base.wrongToday = 0;
-    base.previewAccumulatedToday = 0;
     base.lastTouchedDate = today;
   }
   return base;
@@ -154,9 +157,9 @@ export function pointsForQuizType(quizType) {
   return POINTS_FOR_QUIZ_TYPE[quizType] ?? 5;
 }
 
-export function sm2(progress, q) {
+export function sm2(progress, q, day = todayKey()) {
   if (typeof q !== "number" || !Number.isFinite(q)) q = 5;
-  const card = normalizeProgress(progress);
+  const card = normalizeProgress(progress, day);
 
   if (q >= 3) {
     if (card.repetition === 0) card.interval = 1;
@@ -206,12 +209,11 @@ function resetToNew(progress) {
   progress.previewAccumulatedToday = 0;
   progress.nextReview = Date.now();
   progress.lastReview = null;
-  progress.lastTouchedDate = todayKey();
   progress.successCount = 0;
   progress.failCount = 0;
 }
 
-function applyMastered(progress, correct) {
+function applyMastered(progress, correct, day) {
   if (correct) {
     const wasFreshlyPromoted = progress.repetition === 0;
     if (wasFreshlyPromoted) {
@@ -225,7 +227,7 @@ function applyMastered(progress, correct) {
       progress.nextReview = Date.now() + MASTERED_INITIAL_INTERVAL * DAY_MS;
       return "progress";
     }
-    const next = sm2(progress, 5);
+    const next = sm2(progress, 5, day);
     progress.EF = next.EF;
     progress.interval = next.interval;
     progress.repetition = next.repetition;
@@ -238,6 +240,7 @@ function applyMastered(progress, correct) {
   progress.points = 80;
   progress.pointsAtIntervalStart = 80;
   progress.accumulatedToday = 0;
+  progress.previewAccumulatedToday = 0;
   progress.wrongToday = 0;
   progress.EF = DEFAULT_EF;
   progress.interval = 0;
@@ -245,7 +248,6 @@ function applyMastered(progress, correct) {
   progress.failCount += 1;
   progress.lastReview = Date.now();
   progress.nextReview = Date.now() + DAY_MS;
-  progress.lastTouchedDate = todayKey();
   return "reset-to-active";
 }
 
@@ -253,14 +255,8 @@ function applyActive(progress, quizType, correct) {
   const cost = pointsForQuizType(quizType);
   const isPreview = quizType === PREVIEW_QUIZ_TYPE;
   if (correct) {
-    if (progress.accumulatedToday >= DAILY_CAP) {
-      progress.lastReview = Date.now();
-      progress.lastTouchedDate = todayKey();
-      return "no-op-cap-reached";
-    }
     if (isPreview && progress.previewAccumulatedToday >= PREVIEW_DAILY_CAP) {
       progress.lastReview = Date.now();
-      progress.lastTouchedDate = todayKey();
       return "no-op-cap-reached";
     }
     const next = Math.min(DAILY_CAP, progress.accumulatedToday + cost);
@@ -273,7 +269,6 @@ function applyActive(progress, quizType, correct) {
     }
     if (!isPreview) progress.successCount += 1;
     progress.lastReview = Date.now();
-    progress.lastTouchedDate = todayKey();
     if (progress.accumulatedToday >= DAILY_CAP) {
       progress.points = Math.min(MAX_POINTS, progress.points + STAGE_UP_POINTS);
       progress.wrongToday = 0;
@@ -284,16 +279,10 @@ function applyActive(progress, quizType, correct) {
     }
     return "progress";
   }
-  if (progress.accumulatedToday >= DAILY_CAP) {
-    progress.lastReview = Date.now();
-    progress.lastTouchedDate = todayKey();
-    return "no-op-cap-reached";
-  }
   progress.wrongToday += 1;
   progress.failCount += 1;
   progress.accumulatedToday = Math.max(0, progress.accumulatedToday - cost);
   progress.lastReview = Date.now();
-  progress.lastTouchedDate = todayKey();
   if (progress.wrongToday >= RESET_WRONG_THRESHOLD) {
     resetToNew(progress);
     return "reset-to-new";
@@ -316,29 +305,36 @@ export function isStage0(progress) {
   return safeInt(progress.points, 0) < STAGE_UP_POINTS;
 }
 
-export async function recordQuizResult(wordId, quizType, correct) {
+export async function writeQuizResult(wordId, quizType, correct, day = todayKey()) {
   if (typeof wordId !== "number" || !Number.isFinite(wordId)) {
     throw new Error("recordQuizResult: wordId must be a number");
   }
   if (typeof correct !== "boolean") {
     throw new Error("recordQuizResult: correct must be boolean");
   }
-  return db.transaction("rw", db.progress, async () => {
-    const existing = await db.progress.get(wordId);
-    const raw = existing || createProgress(wordId);
-    const progress = normalizeProgress(raw);
-    const previousDaily = progress.accumulatedToday;
-    let event;
-    if (isMastered(progress)) {
-      event = quizType === PREVIEW_QUIZ_TYPE ? "progress" : applyMastered(progress, correct);
-    } else {
-      event = applyActive(progress, quizType, correct);
-    }
-    await db.progress.put(progress);
-    invalidateCache("progress");
-    const pointsEarned = Math.max(0, progress.accumulatedToday - previousDaily);
-    return { progress, event, pointsEarned };
-  });
+  const existing = await db.progress.get(wordId);
+  const progress = normalizeProgress(existing || createProgress(wordId), day);
+  const previousBalance = progress.accumulatedToday;
+  const mastered = isMastered(progress);
+  let event;
+  if (previousBalance >= DAILY_CAP) {
+    progress.lastReview = Date.now();
+    event = "no-op-cap-reached";
+  } else if (mastered) {
+    event = quizType === PREVIEW_QUIZ_TYPE ? "progress" : applyMastered(progress, correct, day);
+  } else {
+    event = applyActive(progress, quizType, correct);
+  }
+  if (!mastered || quizType !== PREVIEW_QUIZ_TYPE || previousBalance >= DAILY_CAP) progress.lastTouchedDate = day;
+  await db.progress.put(progress);
+  const pointsEarned = Math.max(0, progress.accumulatedToday - previousBalance);
+  return { progress, event, pointsEarned };
+}
+
+export async function recordQuizResult(wordId, quizType, correct) {
+  const result = await db.transaction("rw", db.progress, () => writeQuizResult(wordId, quizType, correct));
+  invalidateCache("progress");
+  return result;
 }
 
 export async function getDueProgress(limit = 200, { includeMastered = false } = {}) {
