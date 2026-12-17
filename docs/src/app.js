@@ -45,9 +45,9 @@ async function bootstrap() {
   document.addEventListener("keydown", firstInteraction, true);
 
   const { bootstrap: bootShell } = await import("./components/app-shell.js");
-  await bootShell(outlet);
+  const shell = await bootShell(outlet);
 
-  if (router.currentPath() !== "/") {
+  if (router.currentPath() !== "/" || shell.hasAttribute("onboarding")) {
     try {
       await refreshStreakOnVisit();
     } catch (e) {

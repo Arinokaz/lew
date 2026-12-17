@@ -18,7 +18,7 @@ function toFull(rel) {
 
 function toRel(full) {
   const f = full || "/";
-  if (BASE && f === BASE) return "/";
+  if (f === BASE || f === `${BASE}index.html`) return "/";
   if (BASE && f.startsWith(BASE)) return "/" + f.slice(BASE.length);
   return f;
 }
@@ -65,8 +65,8 @@ export function init() {
   document.addEventListener("click", async (e) => {
     const link = e.target.closest("a[data-link]");
     if (!link) return;
-    const href = link.getAttribute("href");
-    if (!href || href.startsWith("http") || href.startsWith("#")) return;
+    if (link.origin !== location.origin || !link.pathname.startsWith(BASE)) return;
+    const href = toRel(link.pathname);
     e.preventDefault();
     if (document.body.dataset.quizActive === "true" && href !== current) {
       if (!confirming && await confirmExit()) go(href);

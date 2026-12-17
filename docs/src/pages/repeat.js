@@ -67,7 +67,7 @@ export async function mount(outlet) {
           <div class="empty-state__icon" data-companion-zone="review-empty"><lew-icon name="sparkle" size="48"></lew-icon></div>
           <div class="empty-state__title">${i18n.t("repeat.empty")}</div>
           ${Number.isFinite(next) ? `<p>${escapeHtml(i18n.t("study.next", { date: reviewDate(next) }))}</p>` : ""}
-          <a href="/learn" class="btn" data-link>${i18n.t("nav.learn")}</a>
+          <a href="./learn" class="btn" data-link>${i18n.t("nav.learn")}</a>
         </div>
       `;
       return cleanup;
@@ -80,7 +80,7 @@ export async function mount(outlet) {
       outlet.innerHTML = `
         <div class="empty-state">
           <div class="empty-state__title">${i18n.t("common.error")}</div>
-          <a href="/" class="btn" data-link>${i18n.t("dashboard.title")}</a>
+          <a href="./" class="btn" data-link>${i18n.t("dashboard.title")}</a>
         </div>
       `;
       toastError(i18n.t("common.error"));

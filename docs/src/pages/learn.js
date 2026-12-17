@@ -66,7 +66,7 @@ export async function mount(outlet) {
         <div class="empty-state">
           <div class="empty-state__icon" data-companion-zone="learn-empty"><lew-icon name="party" size="48"></lew-icon></div>
           <div class="empty-state__title">${i18n.t("learn.empty")}</div>
-          <a href="/" class="btn" data-link>${i18n.t("dashboard.title")}</a>
+          <a href="./" class="btn" data-link>${i18n.t("dashboard.title")}</a>
         </div>
       `;
       return cleanup;
@@ -84,7 +84,7 @@ export async function mount(outlet) {
       outlet.innerHTML = `
         <div class="empty-state">
           <div class="empty-state__title">${i18n.t("common.error")}</div>
-          <a href="/" class="btn" data-link>${i18n.t("dashboard.title")}</a>
+          <a href="./" class="btn" data-link>${i18n.t("dashboard.title")}</a>
         </div>
       `;
       toastError(i18n.t("common.error"));

@@ -10,7 +10,43 @@
     />
     <meta name="theme-color" content="#4f46e5" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#a5b4fc" media="(prefers-color-scheme: dark)" />
-    <meta name="description" content="Запоминай английские слова Oxford 5000 с интервальным повторением SM-2" />
+    <title>LEW — английские слова A1–C1 с интервальным повторением</title>
+    <meta name="description" content="Учи английские слова из Oxford 5000 в LEW. 9 упражнений, примеры, произношение и переводы на русский и украинский. Бесплатно, без регистрации, с офлайн-режимом." />
+    <link rel="canonical" href="https://arinokaz.github.io/lew/" />
+    <meta name="robots" content="max-image-preview:large" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ru_RU" />
+    <meta property="og:site_name" content="LEW" />
+    <meta property="og:url" content="https://arinokaz.github.io/lew/" />
+    <meta property="og:title" content="LEW — английские слова A1–C1 с интервальным повторением" />
+    <meta property="og:description" content="Выбери от 5 до 25 слов в день. Тренируй перевод, письмо и восприятие на слух. LEW подскажет, когда повторить слова." />
+    <meta property="og:image" content="https://arinokaz.github.io/lew/icons/preview.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="LEW — английские слова A1–C1. Карточка curious — любопытный." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://arinokaz.github.io/lew/icons/preview.png" />
+    <meta name="twitter:image:alt" content="LEW — английские слова A1–C1. Карточка curious — любопытный." />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "LEW",
+        "alternateName": "Learn English Words",
+        "url": "https://arinokaz.github.io/lew/",
+        "image": "https://arinokaz.github.io/lew/icons/preview.png",
+        "description": "Бесплатный тренажёр английских слов A1–C1 из Oxford 5000 с интервальным повторением и переводами на русский и украинский.",
+        "applicationCategory": "EducationalApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "JavaScript, IndexedDB",
+        "inLanguage": ["ru", "uk", "en"],
+        "isAccessibleForFree": true,
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+      }
+    </script>
 
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -34,13 +70,18 @@
 
     <script src="./route.js"></script>
 
-    <title>LEW — Learn English Words</title>
-
-    <link rel="modulepreload" href="./src/pages/dashboard.js" />
-
+    <link rel="modulepreload" href="./src/components/app-shell.js" />
   </head>
   <body>
     <div id="app">
+      <noscript>
+        <main class="onboarding">
+          <h1 class="page__title">LEW — английские слова A1–C1</h1>
+          <p>Учи слова из Oxford 5000 с переводом на русский или украинский. Выбирай от 5 до 25 слов в день и одно из девяти упражнений на перевод, письмо и слух.</p>
+          <p>LEW планирует интервальные повторения и сохраняет прогресс на этом устройстве. После первой загрузки можно заниматься офлайн. Для новых аудиозаписей нужен интернет.</p>
+          <p>Занятия бесплатны. Чтобы начать, включи JavaScript и разреши браузеру сохранять данные сайта.</p>
+        </main>
+      </noscript>
       <div class="splash" id="splash">
         <div class="splash__title">LEW</div>
         <div class="spinner" aria-label="Загрузка"></div>

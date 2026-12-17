@@ -461,7 +461,7 @@ If a word has no `examples[0]` or the word doesn't appear as `\b…\b` in its ex
 
 | Route | Page | Purpose |
 |---|---|---|
-| `/` | Dashboard | Home: streak, debt, CEFR progress, recent achievements, CTAs |
+| `/` | Onboarding / Dashboard | First visit stays at the canonical root; after import or restore, force-remount the dashboard at the same URL |
 | `/onboarding` | Onboarding | Starting CEFR band and higher, optional eight-question suggestion without grading, daily norm, import |
 | `/learn` | Learn | New words session (stage 0) |
 | `/repeat` | Repeat | Due words session (stages 1–5) |
@@ -474,6 +474,7 @@ If a word has no `examples[0]` or the word doesn't appear as `\b…\b` in its ex
 
 The router (`docs/src/router.js`) uses the History API:
 
+- Keep `data-link` hrefs relative (`./learn`, `./`) so browser links stay under `/lew/` on GitHub Pages. Only `/` is indexable. Keep absolute canonical, social and JSON-LD URLs in `docs/index.html` aligned with `docs/sitemap.xml` and `docs/robots.txt`. Only the host root can serve an effective robots.txt.
 - `history.scrollRestoration = "manual"`; `go()` keeps `position`, `scrollY` and page `view` on the previous entry. Restore dictionary filters, page and expanded cards before scrolling. Back already moved the browser: only cancellation traverses again, via `history.go(delta)`.
 - `popstate` triggers `emit(path, { restoreScroll: true })`.
 - A `data-link` global click handler intercepts SPA links.

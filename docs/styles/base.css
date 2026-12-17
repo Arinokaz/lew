@@ -13,6 +13,10 @@ body {
   font-feature-settings: "kern" 1, "liga" 1;
 }
 
+#app noscript:has(main) + .splash {
+  display: none;
+}
+
 .splash {
   position: fixed;
   inset: 0;

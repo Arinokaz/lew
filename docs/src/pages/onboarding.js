@@ -9,12 +9,12 @@ import "../components/progress-bar.js";
 const STEPS = ["welcome", "lang-ui", "lang-tr", "level", "norm", "import", "done"];
 
 export async function mount(outlet) {
-  if (await isImported()) {
+  if (router.currentPath() === "/onboarding" && await isImported()) {
     router.replace("/");
     return () => {};
   }
 
-  document.title = `LEW — ${i18n.t("onboarding.welcome")}`;
+  document.title = i18n.t("onboarding.title");
   let mounted = true;
   const cleanup = () => { mounted = false; };
 
@@ -103,6 +103,11 @@ function renderStep(state) {
             </button>
             <button type="button" class="btn btn--ghost btn--block" id="btn-import">${i18n.t("onboarding.restore")}</button>
             <input type="file" id="file-import" accept="application/json" hidden />
+            <details class="onboarding__about">
+              <summary>${i18n.t("onboarding.about")}</summary>
+              <p>${i18n.t("onboarding.exercises")}</p>
+              <p>${i18n.t("onboarding.offline")}</p>
+            </details>
           </div>
         </div>
       `;
@@ -263,7 +268,7 @@ function renderStep(state) {
 }
 
 function bindStep(outlet, state, render, advance, back) {
-  if (state.step === 0) bindBackupImport(outlet, () => router.replace("/"));
+  if (state.step === 0) bindBackupImport(outlet, () => router.replace("/", { force: true }));
   outlet.querySelectorAll("[data-level]").forEach(btn => btn.addEventListener("click", () => {
     state.level = btn.dataset.level;
     render();
@@ -317,7 +322,7 @@ function bindStep(outlet, state, render, advance, back) {
   );
 
   outlet.querySelectorAll("[data-action='finish']").forEach((btn) =>
-    btn.addEventListener("click", () => router.replace("/"))
+    btn.addEventListener("click", () => router.replace("/", { force: true }))
   );
 
   outlet.querySelectorAll("[data-lang]").forEach((btn) => {

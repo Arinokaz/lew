@@ -1,4 +1,4 @@
-const APP_CACHE = "lew-app-v1.39.1";
+const APP_CACHE = "lew-app-v1.40.0";
 const DATA_CACHE = "lew-data-v1.3.1";
 const AUDIO_CACHE = "lew-audio-v1.3.1";
 

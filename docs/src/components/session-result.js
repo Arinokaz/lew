@@ -36,8 +36,8 @@ export function showSessionResult(outlet, answers, bonus, againLabel, onAgain, o
   const note = companion && completed.length ? lessonNote(completed, graded, correct) : "";
   const postcard = companion ? postcardWord(completed) : null;
   const training = answers.some(answer => ["learn", "repeat"].includes(answer.mode));
-  const home = `<a href="/" data-link class="btn${onAgain && !groupDone ? " btn--ghost" : ""}">${escapeHtml(i18n.t(training ? "study.home" : "quiz.finishToday"))}</a>`;
-  const nextTask = due ? `<a href="/repeat" data-link class="btn">${escapeHtml(i18n.t("dashboard.reviewCount", { count: due }))}</a>` : home;
+  const home = `<a href="./" data-link class="btn${onAgain && !groupDone ? " btn--ghost" : ""}">${escapeHtml(i18n.t(training ? "study.home" : "quiz.finishToday"))}</a>`;
+  const nextTask = due ? `<a href="./repeat" data-link class="btn">${escapeHtml(i18n.t("dashboard.reviewCount", { count: due }))}</a>` : home;
   const actions = `<div class="session-result__actions">
     ${groupDone ? nextTask : ""}
     ${onAgain ? `<button type="button" class="btn${groupDone ? " btn--secondary" : ""}" data-action="again">${escapeHtml(againLabel)}</button>` : ""}

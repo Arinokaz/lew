@@ -1,7 +1,7 @@
 {
   "name": "Learn English Words — Oxford 5000",
   "short_name": "LEW",
-  "description": "PWA для запоминания английских слов по Oxford 5000 с интервальным повторением SM-2",
+  "description": "Английские слова A1–C1 из Oxford 5000: интервальное повторение, 9 упражнений и переводы на русский и украинский.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

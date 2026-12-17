@@ -1,4 +1,4 @@
-import { getAllProgress, getWordLevels, isImported } from "../services/db.js";
+import { getAllProgress, getWordLevels } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
@@ -27,12 +27,6 @@ function debtBreakdownParts(byLevel) {
 }
 
 export async function mount(outlet) {
-  const imported = await isImported();
-  if (!imported) {
-    router.replace("/onboarding");
-    return () => {};
-  }
-
   document.title = `LEW — ${i18n.t("dashboard.title")}`;
   let active = true;
   const day = todayKey();
@@ -282,7 +276,7 @@ function renderWeek(week) {
   });
   return `<section class="week-rhythm section">
     <div class="week-rhythm__head"><h2 class="section__title">${i18n.t("dashboard.weekRhythm")}</h2>
-      <a href="/stats" data-link>${i18n.t("nav.stats")} <lew-icon name="arrowRight" size="16"></lew-icon></a></div>
+      <a href="./stats" data-link>${i18n.t("nav.stats")} <lew-icon name="arrowRight" size="16"></lew-icon></a></div>
     <ol>${days.join("")}</ol>
     <p data-companion-zone="week">${escapeHtml(i18n.t("dashboard.todayCards", { count: week.at(-1)?.reviewed || 0 }))}</p>
   </section>`;

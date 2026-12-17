@@ -1511,6 +1511,7 @@ app-shell[onboarding] .page { width: 100%; margin-inline: auto; padding-bottom: 
   }
 }
 
+.onboarding__about summary,
 .result-recap summary,
 .exercise-start__catalog summary {
   min-height: var(--tap-min);
@@ -1557,6 +1558,8 @@ app-shell[onboarding] .page { width: 100%; margin-inline: auto; padding-bottom: 
 .sample-card summary span { display: flex; align-items: center; gap: var(--space-2); }
 .sample-card p { margin-inline: var(--space-5); padding-block: var(--space-3); border-top: 1px solid currentColor; }
 .onboarding__welcome .page__subtitle { margin: 0; }
+.onboarding__about p + p { margin-top: var(--space-3); }
+.onboarding__about summary:active { background: var(--color-bg-hover); }
 
 .practice-form {
   display: grid;
@@ -1781,7 +1784,7 @@ app-shell[onboarding] .page { width: 100%; margin-inline: auto; padding-bottom: 
 .exercise-start__catalog { border-top: 1px solid var(--color-border); }
 .exercise-start__catalog[open] summary { margin-bottom: var(--space-3); }
 .sample-card summary:active, .result-recap summary:active, .exercise-start__catalog summary:active { background: var(--color-bg-hover); }
-.exercise-start__quick:focus-visible, .sample-card summary:focus-visible,
+.exercise-start__quick:focus-visible, .sample-card summary:focus-visible, .onboarding__about summary:focus-visible,
 .result-recap summary:focus-visible, .exercise-start__catalog summary:focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 3px;

@@ -1,6 +1,7 @@
 import * as router from "../router.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
+import { isImported } from "../services/db.js";
 import { escapeHtml } from "../utils/html.js";
 import { isQuizActive, setQuizActive } from "../quiz-state.js";
 import { endOfDay, todayKey } from "../services/date.js";
@@ -69,6 +70,7 @@ class AppShell extends HTMLElement {
     this._dayTimer = setTimeout(this._checkDay, endOfDay(now) + 1 - now);
     if (this._day === todayKey(now)) return;
     this._day = todayKey(now);
+    if (this.hasAttribute("onboarding")) return;
     const path = router.currentPath();
     if (!["/", "/learn", "/repeat", "/stats", "/dictionary"].includes(path)) return;
     if (isQuizActive()) toast(i18n.t("study.newDay"));
@@ -85,7 +87,7 @@ class AppShell extends HTMLElement {
     this.innerHTML = `
       <a href="#main" class="skip-link">${i18n.t("a11y.skipLink")}</a>
       <header class="app-header" data-companion-zone="header">
-        <a class="brand" href="/" data-link aria-label="${i18n.t("appName")} — ${i18n.t("nav.home")}">
+        <a class="brand" href="./" data-link aria-label="${i18n.t("appName")} — ${i18n.t("nav.home")}">
           <span class="brand__mark"><lew-icon name="dictionary" size="20"></lew-icon></span>
           <span class="app-header__title">${i18n.t("appName")}</span>
         </a>
@@ -139,7 +141,7 @@ class AppShell extends HTMLElement {
   _navItemHTML(item, current) {
     const isActive =
       item.path === "/" ? current === "/" : current.startsWith(item.path);
-    return `<a href="${item.path}" data-link class="app-nav__item" data-path="${item.path}" data-i18n-key="${item.key}"${
+    return `<a href=".${item.path}" data-link class="app-nav__item" data-path="${item.path}" data-i18n-key="${item.key}"${
       isActive ? ' aria-current="page"' : ""
     }>
       <span class="app-nav__icon" aria-hidden="true"><lew-icon name="${item.icon}" size="24"></lew-icon></span>
@@ -234,8 +236,8 @@ class AppShell extends HTMLElement {
 
   async _navigateTo(path) {
     const token = ++this._navToken;
-    this.toggleAttribute("onboarding", path === "/onboarding");
-    this.querySelector(".brand").inert = path === "/onboarding";
+    const robots = document.querySelector('meta[name="robots"]');
+    if (robots) robots.content = path === "/" ? "max-image-preview:large" : "noindex";
 
     if (this._unmountPage) {
       try {
@@ -260,8 +262,23 @@ class AppShell extends HTMLElement {
     outlet.querySelector("div").className = "empty-state";
     outlet.querySelector("div").innerHTML = `<div class="spinner" aria-label="${i18n.t("common.loading")}"></div>`;
 
-    const page = await resolvePage(path);
+    const showError = (error) => {
+      if (token !== this._navToken) return;
+      console.error("[app-shell] page error", error);
+      outlet.removeAttribute("aria-busy");
+      outlet.innerHTML = `<div class="empty-state"><div class="empty-state__title">${escapeHtml(i18n.t("common.error"))}</div></div>`;
+    };
+    let page;
+    try {
+      page = await resolvePage(path);
+    } catch (error) {
+      showError(error);
+      return;
+    }
     if (token !== this._navToken) return;
+    const onboarding = page.tag === "page-onboarding";
+    this.toggleAttribute("onboarding", onboarding);
+    this.querySelector(".brand").inert = onboarding;
 
     const finishMount = async () => {
       if (token !== this._navToken) return;
@@ -272,10 +289,8 @@ class AppShell extends HTMLElement {
           const cleanup = await page.mount(outlet);
           if (token === this._navToken) this._unmountPage = cleanup;
           else cleanup?.();
-        } catch (e) {
-          console.error("[app-shell] mount error", e);
-          outlet.innerHTML = `<div class="empty-state"><div class="empty-state__title">${escapeHtml(i18n.t("common.error"))}</div></div>`;
-          this._unmountPage = null;
+        } catch (error) {
+          showError(error);
         }
       }
     };
@@ -301,6 +316,8 @@ class AppShell extends HTMLElement {
 }
 
 async function resolvePage(path) {
+  // First visits must keep the public URL even before a dictionary exists.
+  if (path === "/" && !await isImported()) path = "/onboarding";
   if (path === "/" || path === "") {
     const mod = await import("../pages/dashboard.js");
     return { tag: "page-dashboard", mount: mod.mount };
