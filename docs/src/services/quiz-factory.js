@@ -25,17 +25,25 @@ export function invalidateDistractorCache() {
 export { escapeHtml };
 export { regexEscape } from "../utils/text.js";
 
-async function choiceOptions(word, activeLevels, label = w => w.word, audio = false) {
+async function choiceOptions(word, activeLevels, { label = w => w.word, audio = false, meaningLang } = {}) {
   const pool = activeLevels?.length && !activeLevels.includes(word.level) ? [] : await getWordsByLevel(word.level);
   const progressMap = pool.length ? await getProgressIndex() : new Map();
   const today = todayKey();
   const accent = audio ? audioAccent(word) : null;
   const sound = accent && pronunciation(word, accent);
   const audioUrl = accent && audioFor(word, accent);
+  // An English answer can also enter the pool under another part of speech.
+  const excluded = new Set([word.word]);
+  if (meaningLang) {
+    const meaning = getTranslation(word, meaningLang);
+    for (const other of pool) {
+      if (meaning && getTranslation(other, meaningLang) === meaning) excluded.add(other.word);
+    }
+  }
   const candidates = [];
   for (const other of shuffle(pool)) {
     const progress = progressMap.get(other.id);
-    if (other.word === word.word || progress?.lastTouchedDate === today) continue;
+    if (excluded.has(other.word) || progress?.lastTouchedDate === today) continue;
     if (accent && ((sound && pronunciation(other, accent) === sound) ||
       (audioUrl && audioFor(other, accent) === audioUrl))) continue;
     candidates.push({
@@ -106,7 +114,7 @@ function quizSpec(tag, attrs) {
 export async function quizEnToL1(word, lang, activeLevels) {
   const { headwordPrompt } = await import("./learning-card.js");
   const correctTr = getTranslation(word, lang);
-  const options = await choiceOptions(word, activeLevels, w => getTranslation(w, lang));
+  const options = await choiceOptions(word, activeLevels, { label: w => getTranslation(w, lang) });
   return quizSpec("quiz-choice", {
     prompt: headwordPrompt(word),
     options: JSON.stringify(options),
@@ -118,7 +126,7 @@ export async function quizEnToL1(word, lang, activeLevels) {
 export async function quizL1ToEn(word, lang, activeLevels) {
   const { translationPrompt } = await import("./learning-card.js");
   const translation = translationPrompt(word, lang);
-  const options = await choiceOptions(word, activeLevels);
+  const options = await choiceOptions(word, activeLevels, { meaningLang: lang || "ru" });
   return quizSpec("quiz-choice", {
     prompt: translation,
     options: JSON.stringify(options),
@@ -128,7 +136,7 @@ export async function quizL1ToEn(word, lang, activeLevels) {
 }
 
 export async function quizAudioToEn(word, lang, activeLevels) {
-  const options = await choiceOptions(word, activeLevels, undefined, true);
+  const options = await choiceOptions(word, activeLevels, { audio: true });
   return quizSpec("quiz-choice", {
     prompt: i18n.t("quizType.audio-to-en"),
     options: JSON.stringify(options),
@@ -195,7 +203,7 @@ export async function quizClozeChoice(word, lang, activeLevels) {
   const masked = maskHeadword(example.en, word.word);
   if (!masked) return quizEnToL1(word, lang, activeLevels);
   const translation = example[lang] || example.ru || "";
-  const options = await choiceOptions(word, activeLevels);
+  const options = await choiceOptions(word, activeLevels, { meaningLang: lang || "ru" });
   return quizSpec("quiz-cloze", {
     sentence: masked,
     translation,

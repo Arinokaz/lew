@@ -13,7 +13,7 @@ export function waterGarden(day = todayKey()) {
   const index = GROWTH.indexOf(saved?.plant);
   const watered = index < 0 || !/^\d{4}-\d{2}-\d{2}$/.test(saved.day) || saved.day < day;
   const plant = GROWTH[Math.min(GROWTH.length - 1, index + Number(watered))];
-  if (watered) storage.set("companionGarden", { plant, day });
+  if (watered && !storage.set("companionGarden", { plant, day })) return { failed: true };
   return { plant, watered };
 }
 

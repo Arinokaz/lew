@@ -1,6 +1,7 @@
 import { escapeHtml } from "../utils/html.js";
 import * as i18n from "../services/i18n.js";
 import { playAudioUrl } from "../services/audio.js";
+import { answerReview } from "./answer-review.js";
 
 export class BaseQuizElement extends HTMLElement {
   constructor() {
@@ -50,8 +51,26 @@ export class BaseQuizElement extends HTMLElement {
     return this.hasAttribute("audio-url");
   }
 
+  _audioContext(type) {
+    const prompt = this.getAttribute("prompt") || "";
+    const title = i18n.t(`quizType.${type}`);
+    return prompt === title ? "" : prompt.replace(`${title} — `, "");
+  }
+
   _canAnswer() {
     return !this._answered && (!this._hasAudio() || this._heardAudio);
+  }
+
+  _typedAnswer(input) {
+    const guess = input.value.trim();
+    if (guess) return guess;
+    const hint = this.querySelector(".quiz__input-hint");
+    if (!hint.textContent) {
+      hint.textContent = i18n.t("quiz.enterOrSkip");
+      input.addEventListener("input", () => { hint.textContent = ""; }, { once: true });
+    }
+    input.focus();
+    return "";
   }
 
   _bindAudio() {
@@ -132,7 +151,10 @@ export class BaseQuizElement extends HTMLElement {
       next.disabled = !action;
       next.onclick = action && (() => { next.disabled = true; action(); });
       if (!next.isConnected) this.firstElementChild.appendChild(next);
-      if (action && !document.querySelector('[aria-modal="true"]')) next.focus({ preventScroll: true });
+      if (action && !document.querySelector('[aria-modal="true"]')) {
+        next.focus({ preventScroll: true });
+        next.scrollIntoView?.({ block: "nearest", behavior: "instant" });
+      }
     };
     const needsContinue = !payload.correct && !skipped;
     const save = async () => {
@@ -159,7 +181,10 @@ export class BaseQuizElement extends HTMLElement {
         }, delay);
       }
     };
-    if (needsContinue) showResultAction("quiz.continue", null);
+    if (needsContinue) {
+      if (this.feedbackWord) this.firstElementChild.insertAdjacentHTML("beforeend", answerReview(this.feedbackWord, payload.guess));
+      showResultAction("quiz.continue", null);
+    }
     save();
   }
 

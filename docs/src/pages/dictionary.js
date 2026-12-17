@@ -2,14 +2,20 @@ import { getAllWords, getAllProgress, isImported } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
-import { isNewWord } from "../services/srs.js";
+import { isNewWord, normalizeProgress } from "../services/srs.js";
 import { escapeHtml } from "../utils/html.js";
+import { phraseFor } from "../services/phrases.js";
+import { topicFilter } from "../components/phrase.js";
 import "../components/word-card.js";
 import "../components/audio-player.js";
 import "../components/icon.js";
 
 const PAGE_SIZE = 24;
 const statuses = ["new", "learning", "mastered"];
+
+function searchKey(value) {
+  return value.toLowerCase().replaceAll("ё", "е").replace(/[’ʼ]/g, "'");
+}
 
 function filterField(name, label, options) {
   return `
@@ -65,6 +71,7 @@ export async function mount(outlet) {
         </summary>
         <div class="dictionary__fields">
           ${filterField("level", i18n.t("dictionary.level"), settings.CEFR_LEVELS.map((level) => [level, level]))}
+          ${topicFilter()}
           ${filterField("type", i18n.t("quiz.wordTypeLabel"), types.map((type) => [type, type]))}
           ${filterField("status", i18n.t("dictionary.status"), statuses.map((key) => [key, i18n.t(`dictionary.${key}`)]))}
         </div>
@@ -86,7 +93,9 @@ export async function mount(outlet) {
     </div>`;
 
   const form = page.querySelector("form");
-  const { query, level, type, status } = form.elements;
+  const { query, level, topic, type, status } = form.elements;
+  const filters = [level, topic, type, status];
+  const panel = page.querySelector(".dictionary__filters");
   const count = page.querySelector(".dictionary__count");
   const results = page.querySelector("#results");
   const clear = page.querySelector("#clear-search");
@@ -97,28 +106,40 @@ export async function mount(outlet) {
   let currentPage = 0;
   let searchTimer;
 
-  function applyFilters() {
+  function remember() {
+    if (!page.isConnected || router.currentPath() !== "/dictionary") return;
+    router.saveView({
+      fields: Object.fromEntries([query, ...filters].map(field => [field.name, field.value])),
+      open: panel.open,
+      page: currentPage,
+      expanded: [...results.querySelectorAll("word-card[expanded]")].map(card => card.dataset.id),
+    });
+  }
+
+  function applyFilters(saved) {
     clearTimeout(searchTimer);
-    const term = query.value.trim().toLowerCase();
+    const term = searchKey(query.value.trim());
     matches = words.filter((w) => {
       if (level.value && level.value !== w.level) return false;
       if (type.value && type.value !== w.type) return false;
+      const phrase = phraseFor(w.id);
+      if (topic.value && topic.value !== phrase?.topic) return false;
       if (status.value) {
         const p = progressById.get(w.id);
         const state = isNewWord(p) ? "new" : p.points >= 100 ? "mastered" : "learning";
         if (state !== status.value) return false;
       }
-      return !term || [w.word, w.translations?.ru, w.translations?.ua]
-        .some((text) => text?.toLowerCase().includes(term));
+      return !term || [w.word, w.translations?.ru, w.translations?.ua, phrase?.en, phrase?.ru, phrase?.ua]
+        .some(text => text && searchKey(text).includes(term));
     });
-    const labels = [level, type, status].filter((el) => el.value).map((el) => el.selectedOptions[0].text);
+    const labels = filters.filter((el) => el.value).map((el) => el.selectedOptions[0].text);
     page.querySelector(".dictionary__selection").textContent = labels.join(" · ");
     clear.hidden = !query.value && !labels.length;
-    currentPage = 0;
-    renderPage();
+    currentPage = Math.max(0, Math.min(saved?.page ?? 0, Math.ceil(matches.length / PAGE_SIZE) - 1));
+    renderPage(saved?.expanded);
   }
 
-  function renderPage() {
+  function renderPage(expanded = []) {
     const start = currentPage * PAGE_SIZE;
     const end = Math.min(start + PAGE_SIZE, matches.length);
     count.textContent = matches.length
@@ -128,9 +149,15 @@ export async function mount(outlet) {
     const lang = settings.get("translationLang");
     for (const word of matches.slice(start, end)) {
       const card = document.createElement("word-card");
+      const progress = progressById.get(word.id);
+      card.dataset.id = word.id;
+      if (expanded.includes(card.dataset.id)) card.setAttribute("expanded", "");
       card.setAttribute("word-data", JSON.stringify(word));
       card.setAttribute("lang", lang);
-      card.setAttribute("data-points", String(progressById.get(word.id)?.points || 0));
+      card.setAttribute("data-points", String(progress?.points || 0));
+      if (!isNewWord(progress) && progress.points < 100) {
+        card.setAttribute("data-today", String(normalizeProgress(progress).accumulatedToday));
+      }
       card.setAttribute("show-translation", "");
       fragment.appendChild(card);
     }
@@ -145,6 +172,7 @@ export async function mount(outlet) {
     prev.disabled = currentPage === 0;
     next.disabled = end >= matches.length;
     pager.querySelector("span").textContent = `${currentPage + 1} / ${Math.ceil(matches.length / PAGE_SIZE)}`;
+    remember();
   }
 
   form.addEventListener("submit", (event) => {
@@ -155,7 +183,9 @@ export async function mount(outlet) {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(applyFilters, 200);
   });
-  for (const select of [level, type, status]) select.addEventListener("change", applyFilters);
+  for (const select of filters) select.addEventListener("change", () => applyFilters());
+  panel.addEventListener("toggle", remember);
+  results.addEventListener("lew:word-toggle", remember);
   clear.addEventListener("click", () => {
     form.reset();
     applyFilters();
@@ -169,6 +199,12 @@ export async function mount(outlet) {
     count.focus({ preventScroll: true });
     count.scrollIntoView({ block: "start" });
   });
-  applyFilters();
+  const saved = history.state?.view;
+  for (const field of [query, ...filters]) {
+    const value = saved?.fields?.[field.name];
+    if (value && (field === query || [...field.options].some(option => option.value === value))) field.value = value;
+  }
+  panel.open = Boolean(saved?.open);
+  applyFilters(saved);
   return () => clearTimeout(searchTimer);
 }

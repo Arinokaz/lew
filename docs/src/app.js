@@ -6,6 +6,16 @@ import "./components/toast.js";
 import { toast } from "./components/toast.js";
 
 async function bootstrap() {
+  window.addEventListener("lew:storage-error", () => {
+    toast(i18n.t("storage.writeError"), { id: "storage-error", kind: "error" });
+  });
+  window.addEventListener("lew:replacement", () => {
+    settings.reload();
+    i18n.setLang(settings.get("uiLang"));
+    window.__appShell?.refresh();
+    router.replace("/", { force: true });
+    toast(i18n.t("storage.replaced"), { id: "replacement" });
+  });
   settings.applyTheme();
   i18n.setLang(settings.get("uiLang"));
   settings.applyLanguage();
@@ -37,10 +47,12 @@ async function bootstrap() {
   const { bootstrap: bootShell } = await import("./components/app-shell.js");
   await bootShell(outlet);
 
-  try {
-    await refreshStreakOnVisit();
-  } catch (e) {
-    console.warn("[streak] refresh failed", e);
+  if (router.currentPath() !== "/") {
+    try {
+      await refreshStreakOnVisit();
+    } catch (e) {
+      console.warn("[streak] refresh failed", e);
+    }
   }
 
   registerSW();

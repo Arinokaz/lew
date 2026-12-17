@@ -53,7 +53,11 @@ class QuizCloze extends BaseQuizElement {
       `
           )
           .join("")}</div>`
-      : `<label class="quiz-input-label" for="cloze-input"><span class="visually-hidden">${escapeHtml(i18n.t("quiz.answerPlaceholder"))}</span><input class="quiz-input__field" type="text" id="cloze-input" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${escapeHtml(i18n.t("quiz.answerPlaceholder"))}" /></label>`;
+      : `<label class="quiz-input-label" for="cloze-input">
+          <span class="visually-hidden">${escapeHtml(i18n.t("quiz.answerPlaceholder"))}</span>
+          <input class="quiz-input__field" type="text" id="cloze-input" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${escapeHtml(i18n.t("quiz.answerPlaceholder"))}" />
+          <span class="quiz__input-hint" role="status"></span>
+        </label>`;
 
     const skipBtnHtml = `<button class="btn btn--ghost" data-action="skip" type="button">${escapeHtml(i18n.t("quiz.skip"))} <span class="kbd-hint">${escapeHtml(i18n.t("quiz.skipHint"))}</span></button>`;
     const submitBtnHtml = !options.length
@@ -93,14 +97,15 @@ class QuizCloze extends BaseQuizElement {
       input.focus();
       submitBtn.addEventListener("click", () => {
         if (this._answered) return;
-        const guess = (input.value || "").trim().toLowerCase();
+        const guess = this._typedAnswer(input);
+        if (!guess) return;
         input.disabled = true;
         const target = this._target.toLowerCase();
-        const correct = target.length > 0 && guess === target;
+        const correct = target.length > 0 && guess.toLowerCase() === target;
         this._finish(correct, -1, false, guess);
       });
       input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing) {
           e.preventDefault();
           submitBtn.click();
         } else if (e.key === "Escape") {
@@ -142,7 +147,7 @@ class QuizCloze extends BaseQuizElement {
     if (!skipped) {
       this._announceResult(correct, this._target);
     }
-    this._fire({ correct, skipped, guess }, skipped);
+    this._fire({ correct, skipped, guess: this._options[idx] ?? guess }, skipped);
   }
 }
 

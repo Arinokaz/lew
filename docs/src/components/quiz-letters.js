@@ -36,7 +36,8 @@ class QuizLetters extends BaseQuizElement {
     this._target = (this.getAttribute("target") || "").toLowerCase();
     this._wordType = this.getAttribute("word-type") || "";
     const extra = Number(this.getAttribute("extra") || 3);
-    const targetLetters = this._target.split("");
+    this._letters = this._target.replace(/[' -]/g, "");
+    const targetLetters = this._letters.split("");
     const alphabet = "abcdefghijklmnopqrstuvwxyz";
     const distractors = [];
     let attempts = 0;
@@ -57,18 +58,17 @@ class QuizLetters extends BaseQuizElement {
   }
 
   _render() {
-    const prompt = this.getAttribute("prompt") || "";
-    const slotsHtml = this._placed
-      .map(
-        (p, i) =>
-          `<span class="tile-builder__slot tile-builder__slot--filled" data-placed="${i}" role="button" tabindex="0" aria-label="${escapeHtml(p.ch)}">${escapeHtml(p.ch)}</span>`
-      )
-      .join("");
-    const remainingSlots = Math.max(0, this._target.length - this._placed.length);
-    const emptySlots = Array(remainingSlots)
-      .fill(0)
-      .map(() => `<span class="tile-builder__slot" aria-hidden="true"></span>`)
-      .join("");
+    const prompt = this._hasAudio() ? this._audioContext("tile-audio-en") : this.getAttribute("prompt") || "";
+    let index = 0;
+    const slotsHtml = Array.from(this._target, ch => {
+      if (/[' -]/.test(ch)) {
+        return `<span class="tile-builder__separator">${ch === " " ? "&nbsp;" : ch}</span>`;
+      }
+      const i = index++;
+      const tile = this._placed[i];
+      if (!tile) return `<span class="tile-builder__slot" aria-hidden="true"></span>`;
+      return `<span class="tile-builder__slot tile-builder__slot--filled" data-placed="${i}" role="button" tabindex="0" aria-label="${escapeHtml(tile.ch)}">${escapeHtml(tile.ch)}</span>`;
+    }).join("");
     const tilesHtml = this._pool
       .map(
         (t) =>
@@ -93,10 +93,10 @@ class QuizLetters extends BaseQuizElement {
       <div class="tile-builder">
         <div class="quiz__prompt">
           ${audioBlock}
-          <div class="quiz__prompt-sub text-muted">${escapeHtml(prompt)}</div>
+          ${prompt ? `<div class="quiz__prompt-sub text-muted">${escapeHtml(prompt)}</div>` : ""}
           ${typeBadge}
         </div>
-        <div class="tile-builder__slots">${slotsHtml}${emptySlots}</div>
+        <div class="tile-builder__slots">${slotsHtml}</div>
         <div class="tile-builder__tiles">${tilesHtml}</div>
         <div class="quiz__actions">
           <button class="btn btn--ghost" data-action="reset" type="button">${escapeHtml(i18n.t("quiz.reset"))}</button>
@@ -112,7 +112,7 @@ class QuizLetters extends BaseQuizElement {
   _bind() {
     this.querySelectorAll(".tile-builder__tile").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (!this._canAnswer()) return;
+        if (!this._canAnswer() || this._placed.length >= this._letters.length) return;
         const id = Number(btn.getAttribute("data-tile"));
         const tile = this._pool.find((t) => t.id === id);
         if (!tile || tile.used) return;
@@ -151,7 +151,7 @@ class QuizLetters extends BaseQuizElement {
     this.querySelector('[data-action="submit"]')?.addEventListener("click", () => {
       if (!this._canAnswer() || this._placed.length === 0) return;
       const guess = this._placed.map((p) => p.ch).join("");
-      const correct = guess === this._target;
+      const correct = guess === this._letters;
       this._finish(correct);
     });
     this._bindAudio();
@@ -166,7 +166,9 @@ class QuizLetters extends BaseQuizElement {
         this._playAudio();
       } else if (!this._canAnswer()) {
         return;
-      } else if (/^[a-zA-Zа-яА-ЯёЁіїІґҐ]$/.test(e.key) && this._pool.length) {
+      } else if (e.key === " " && this._target.includes(" ")) {
+        e.preventDefault();
+      } else if (/^[a-zA-Zа-яА-ЯёЁіїІґҐ]$/.test(e.key) && this._placed.length < this._letters.length) {
         const ch = e.key.toLowerCase();
         const tile = this._pool.find((t) => !t.used && t.ch === ch);
         if (tile) {
@@ -183,7 +185,7 @@ class QuizLetters extends BaseQuizElement {
       } else if (e.key === "Enter" && this._placed.length > 0) {
         e.preventDefault();
         const guess = this._placed.map((p) => p.ch).join("");
-        this._finish(guess === this._target);
+        this._finish(guess === this._letters);
       }
     };
     this._installKeyHandler(keyHandler);
@@ -201,7 +203,7 @@ class QuizLetters extends BaseQuizElement {
       b.removeAttribute("tabindex");
     });
     this._announceResult(correct, this._target);
-    this._fire({ correct }, skipped);
+    this._fire({ correct, guess: this._placed.map(tile => tile.ch).join("") }, skipped);
   }
 
   _handleSkip() {

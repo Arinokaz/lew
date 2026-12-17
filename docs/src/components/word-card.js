@@ -1,9 +1,11 @@
 import * as i18n from "../services/i18n.js";
+import * as settings from "../services/settings.js";
 import { escapeHtml, escapeAttr } from "../utils/html.js";
+import { phraseMarkup } from "./phrase.js";
 
 class WordCard extends HTMLElement {
   static get observedAttributes() {
-    return ["word-data", "lang", "show-translation", "expanded", "data-points"];
+    return ["word-data", "lang", "show-translation", "expanded", "data-points", "data-today"];
   }
 
   connectedCallback() {
@@ -36,6 +38,7 @@ class WordCard extends HTMLElement {
     if (next) this.setAttribute("expanded", "");
     else this.removeAttribute("expanded");
     this.setAttribute("aria-expanded", String(next));
+    this.dispatchEvent(new CustomEvent("lew:word-toggle", { bubbles: true }));
     if (next) this.dispatchEvent(new CustomEvent("lew:word-open", { bubbles: true }));
   }
 
@@ -85,7 +88,7 @@ class WordCard extends HTMLElement {
             <div class="word-card__meta">
               ${word.type ? `<span class="word-card__type">${escapeHtml(word.type)}</span>` : ""}
               ${word.level ? `<span class="word-card__level">${escapeHtml(word.level)}</span>` : ""}
-              <span class="word-card__phonetic">${escapeHtml(word.phonetics?.us || "")}</span>
+              <span class="word-card__phonetic">${escapeHtml(word.phonetics?.[settings.get("accent")] || "")}</span>
             </div>
           </div>
           <div class="word-card__actions">
@@ -104,8 +107,10 @@ class WordCard extends HTMLElement {
             <div class="word-card__progress-bar" aria-hidden="true">
               <div class="word-card__progress-fill" style="width:${Math.min(100, points)}%"></div>
             </div>
-            <span class="word-card__progress-label">${points}/100</span>
+            <span class="word-card__progress-label">${escapeHtml(i18n.t("study.overall", { n: points }))}</span>
           </div>
+          ${this.hasAttribute("data-today") ? `<p class="word-card__progress-label">${escapeHtml(i18n.t("study.balance", { n: this.dataset.today }))}</p>` : ""}
+          ${showTranslation ? phraseMarkup(word.id, lang) : ""}
           ${
             example
               ? `<div class="word-card__examples">

@@ -15,40 +15,47 @@ export const DEFAULTS = Object.freeze({
   vibrationEnabled: true,
   companionEnabled: true,
   companionQuickActions: null,
+  backupReminders: true,
 });
 
-const KEY_MAP = {
-  theme: "theme",
-  visualStyle: "visualStyle",
-  uiLang: "uiLang",
-  translationLang: "translationLang",
-  dailyNorm: "dailyNorm",
-  repeatSessionSize: "repeatSessionSize",
-  accent: "accent",
-  activeLevels: "activeLevels",
-  soundEnabled: "soundEnabled",
-  vibrationEnabled: "vibrationEnabled",
-  companionEnabled: "companionEnabled",
-  companionQuickActions: "companionQuickActions",
-};
-
 let cache = null;
+
+export function isPreference(key, value) {
+  switch (key) {
+    case "theme": return ["light", "dark", "auto"].includes(value);
+    case "visualStyle": return VISUAL_STYLES.includes(value);
+    case "uiLang": return UI_LANGS.includes(value);
+    case "translationLang": return TRANSLATION_LANGS.includes(value);
+    case "dailyNorm": return DAILY_NORM_OPTIONS.includes(value);
+    case "repeatSessionSize": return REPEAT_SESSION_OPTIONS.includes(value);
+    case "accent": return ACCENTS.includes(value);
+    case "activeLevels": return Array.isArray(value) && value.length > 0 && value.every(level => CEFR_LEVELS.includes(level));
+    case "companionQuickActions": return value === null || (Array.isArray(value) && value.every(id => typeof id === "string" && id.trim()));
+    default: return Object.hasOwn(DEFAULTS, key) && typeof value === "boolean";
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", event => {
+    if (event.key === null || (event.key.startsWith("lew.") && Object.hasOwn(DEFAULTS, event.key.slice(4)))) cache = null;
+  });
+}
 
 function load() {
   if (cache) return cache;
   cache = { ...DEFAULTS };
-  for (const [key, lsKey] of Object.entries(KEY_MAP)) {
-    const stored = storage.get(lsKey);
-    if (stored === null || stored === undefined) continue;
-    cache[key] = stored;
+  for (const key of Object.keys(DEFAULTS)) {
+    const stored = storage.get(key);
+    if (isPreference(key, stored)) cache[key] = stored;
   }
-  if (!VISUAL_STYLES.includes(cache.visualStyle)) cache.visualStyle = DEFAULTS.visualStyle;
   return cache;
 }
 
-function save(key, value) {
-  cache[key] = value;
-  return storage.set(KEY_MAP[key], value);
+export function reload() {
+  cache = null;
+  applyTheme();
+  applyLanguage();
+  for (const [key, value] of Object.entries(load())) notifyChange(key, value);
 }
 
 export function get(key) {
@@ -58,11 +65,12 @@ export function get(key) {
 export function set(key, value) {
   load();
   if (key === "visualStyle" && !VISUAL_STYLES.includes(value)) value = DEFAULTS.visualStyle;
-  const saved = save(key, value);
+  if (!isPreference(key, value) || !storage.set(key, value)) return false;
+  cache[key] = value;
   if ((key === "visualStyle" || key === "theme") && typeof document !== "undefined") applyTheme();
   if (key === "uiLang" && typeof document !== "undefined") applyLanguage();
   notifyChange(key, value);
-  return saved;
+  return true;
 }
 
 export function getAll() {
@@ -71,10 +79,11 @@ export function getAll() {
 
 export function reset() {
   cache = { ...DEFAULTS };
-  for (const lsKey of Object.values(KEY_MAP)) {
-    storage.remove(lsKey);
+  for (const key of Object.keys(DEFAULTS)) storage.remove(key);
+  if (typeof document !== "undefined") {
+    applyTheme();
+    applyLanguage();
   }
-  if (typeof document !== "undefined") applyTheme();
   for (const [key, value] of Object.entries(DEFAULTS)) {
     notifyChange(key, value);
   }

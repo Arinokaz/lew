@@ -7,24 +7,22 @@
   "scripts": {
     "test": "node --test tests/*.test.js",
     "test:watch": "node --test --watch tests/",
-    "coverage": "c8 --reporter=text --reporter=html node --test tests/",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=\"docs/src/**/*.js\" tests/*.test.js",
     "serve": "npx serve docs/",
     "serve:docs": "python3 -m http.server 8000 --directory docs",
     "dev": "node tools/serve.mjs",
     "dev:py": "python3 -m http.server 8000 --directory docs",
     "build": "node tools/build.mjs",
+    "prepreview": "npm run build",
     "preview": "npx serve dist/",
     "vendor:dexie": "bash tools/vendor-dexie.sh"
   },
   "devDependencies": {
-    "c8": "^9.1.0",
-    "esbuild": "^0.24.0",
-    "fake-indexeddb": "^6.0.0"
+    "esbuild": "^0.28.2",
+    "fake-indexeddb": "^6.0.0",
+    "jsdom": "^31.3.0"
   },
   "engines": {
-    "node": ">=18"
-  },
-  "dependencies": {
-    "jsdom": "^30.0.1"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   }
 }

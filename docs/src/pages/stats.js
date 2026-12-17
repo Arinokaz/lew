@@ -2,13 +2,18 @@ import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import { isImported } from "../services/db.js";
 import { computeStats, getAllAchievements } from "../services/achievements.js";
-import { getLast7DaysStats } from "../services/stats.js";
+import { getLast7DaysStats, getStudyInsights, SKILLS } from "../services/stats.js";
+import { get } from "../services/settings.js";
+import { reviewDate } from "../components/study-progress.js";
+import { getCachedStreak } from "../services/streak.js";
 import { escapeHtml } from "../utils/html.js";
 import { openInfoDialog } from "../components/dialog.js";
 import "../components/stat-tile.js";
 import "../components/level-meter.js";
 
 export async function mount(outlet) {
+  let active = true;
+  const cleanup = () => { active = false; };
   if (!(await isImported())) {
     router.replace("/onboarding");
     return () => {};
@@ -19,11 +24,15 @@ export async function mount(outlet) {
   outlet.innerHTML = `<div class="stats-page"><div class="empty-state" role="status" aria-live="polite"><div class="spinner" aria-label="${escapeHtml(i18n.t("common.loading"))}"></div></div></div>`;
 
   try {
-    const [stats, weekStats, achievements] = await Promise.all([computeStats(), getLast7DaysStats(), getAllAchievements()]);
+    const [stats, weekStats, achievements, insights] = await Promise.all([
+      computeStats(), getLast7DaysStats(), getAllAchievements(), getStudyInsights(get("activeLevels")),
+    ]);
+    if (!active) return cleanup;
 
     outlet.innerHTML = `
       <div class="stats-page">
         <h1 class="page__title" data-companion-zone="stats">${escapeHtml(i18n.t("stats.title"))}</h1>
+        ${renderInsights(insights, weekStats, stats)}
 
         <section class="section">
           <div class="dashboard__stats">
@@ -79,10 +88,49 @@ export async function mount(outlet) {
     bindAchievements(outlet, achievements);
   } catch (e) {
     console.error("[stats]", e);
+    if (!active) return cleanup;
     outlet.innerHTML = `<div class="empty-state">${escapeHtml(i18n.t("common.error"))}</div>`;
   }
 
-  return () => {};
+  return cleanup;
+}
+
+function renderInsights(insights, week, stats) {
+  const correct = week.reduce((sum, day) => sum + (day?.correct || 0), 0);
+  const total = correct + week.reduce((sum, day) => sum + (day?.wrong || 0), 0);
+  const score = (n, count) => count ? `${Math.round(n * 100 / count)}% · ${n}/${count}` : "—";
+  const metric = (key, value, section = "study") => `<div><dt>${escapeHtml(i18n.t(`${section}.${key}`))}</dt><dd>${escapeHtml(value)}</dd></div>`;
+  const lang = get("translationLang");
+  return `<section class="section card">
+    <h2 class="section__title">${i18n.t("study.vocabulary")}</h2>
+    <dl class="study-list">
+      ${metric("started", insights.started)}
+      ${metric("inTraining", stats.totalActivated - stats.totalMastered)}
+      ${metric("written", insights.written)}
+      ${metric("weekScore", score(correct, total))}
+      ${insights.previous.total ? metric("previous", score(insights.previous.correct, insights.previous.total)) : ""}
+      ${metric("streak", getCachedStreak())}
+      ${metric("due", insights.due)}
+    </dl>
+    <p class="text-muted">${escapeHtml(i18n.t("study.streakHint"))}</p>
+    ${Number.isFinite(insights.next) ? `<p class="text-muted">${escapeHtml(i18n.t("study.next", { date: reviewDate(insights.next) }))}</p>` : ""}
+  </section>
+  <section class="section card">
+    <h2 class="section__title">${i18n.t("study.skills")}</h2>
+    <dl class="study-list">
+      ${SKILLS.map(key => metric(key, score(insights.skills[key].correct, insights.skills[key].total))).join("")}
+    </dl>
+    <p class="text-muted">${i18n.t("study.detailHint")}</p>
+    <details class="result-recap">
+      <summary>${i18n.t("quiz.allExercises")}</summary>
+      <dl class="study-list">${Object.entries(insights.exercises).map(([type, counts]) =>
+        metric(type, score(counts.correct, counts.total), "quizType")).join("")}</dl>
+    </details>
+    ${insights.difficult.length ? `<h3 class="section__title mt-3">${i18n.t("study.mistakes")}</h3>
+      <dl class="study-list">${insights.difficult.map(({ word, count }) => `<div>
+        <dt><strong lang="en">${escapeHtml(word.word)}</strong> · ${escapeHtml(word.translations?.[lang] || "")}</dt>
+        <dd>× ${count}</dd></div>`).join("")}</dl>` : ""}
+  </section>`;
 }
 
 function renderAchievements(list) {

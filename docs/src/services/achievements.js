@@ -1,4 +1,4 @@
-import db, { getWordLevels } from "./db.js";
+import db, { dataGeneration, getWordLevels } from "./db.js";
 import { getStreak } from "./streak.js";
 import { todayKey } from "./date.js";
 import { normalizeStats } from "./stats.js";
@@ -76,7 +76,7 @@ export async function computeStats() {
     totalCorrect += s.correct || 0;
     totalWrong += s.wrong || 0;
     totalReviews += s.reviewed || 0;
-    if (s.maxSpeed && s.maxSpeed > maxSpeed) maxSpeed = s.maxSpeed;
+    if (Array.isArray(s.recentCorrectAt) && s.maxSpeed > maxSpeed) maxSpeed = s.maxSpeed;
     if (s.audioTotal) audioTotal += s.audioTotal;
   }
 
@@ -102,10 +102,11 @@ export async function computeStats() {
   };
 }
 
-export async function checkAndUnlockAchievements() {
+export async function checkAndUnlockAchievements(generation) {
   const stats = await computeStats();
   const streak = await getStreak();
-  return db.transaction("rw", db.achievements, async () => {
+  return db.transaction("rw", db.achievements, db.meta, async () => {
+    if (generation !== undefined && generation !== await dataGeneration()) return [];
     const existing = await db.achievements.toArray();
     const existingMap = new Map(existing.map((a) => [a.id, a]));
     const newlyUnlocked = [];

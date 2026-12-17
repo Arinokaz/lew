@@ -33,7 +33,7 @@ attributeChangedCallback(name) {
   }
 
   _render() {
-    const prompt = this.getAttribute("prompt") || "";
+    const prompt = this._hasAudio() ? this._audioContext("audio-type-in") : this.getAttribute("prompt") || "";
     const hasAudio = this._hasAudio();
     const typeBadge = this._wordType
       ? `<div class="quiz__type-badge" aria-label="${escapeHtml(i18n.t("quiz.wordTypeLabel"))}: ${escapeHtml(this._wordType)}">${escapeHtml(this._wordType)}</div>`
@@ -53,7 +53,7 @@ attributeChangedCallback(name) {
       <div class="quiz">
         <div class="quiz__prompt">
           ${audioBlock}
-          <div class="quiz__prompt-sub text-muted">${escapeHtml(prompt)}</div>
+          ${prompt ? `<div class="quiz__prompt-sub text-muted">${escapeHtml(prompt)}</div>` : ""}
           ${typeBadge}
         </div>
         <label class="quiz-input-label" for="quiz-input-field">
@@ -69,6 +69,7 @@ attributeChangedCallback(name) {
             spellcheck="false"
             placeholder="${escapeHtml(i18n.t("quiz.answerPlaceholder"))}"
           />
+          <span class="quiz__input-hint" role="status"></span>
         </label>
         <div class="quiz__actions">
           <button class="btn btn--ghost" data-action="skip" type="button">${escapeHtml(i18n.t("quiz.skip"))} <span class="kbd-hint">${escapeHtml(i18n.t("quiz.skipHint"))}</span></button>
@@ -90,7 +91,7 @@ attributeChangedCallback(name) {
         );
       });
       this._input.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
+        if (e.key === "Enter" && !e.isComposing) {
           e.preventDefault();
           this._submit();
         } else if (e.key === "Escape") {
@@ -125,8 +126,9 @@ attributeChangedCallback(name) {
 
   _submit() {
     if (!this._canAnswer()) return;
-    const guess = (this._input.value || "").trim().toLowerCase();
-    const correct = this._target.length > 0 && guess === this._target;
+    const guess = this._typedAnswer(this._input);
+    if (!guess) return;
+    const correct = this._target.length > 0 && guess.toLowerCase() === this._target;
     this._answered = true;
     this._input.disabled = true;
     if (correct) {
@@ -135,7 +137,7 @@ attributeChangedCallback(name) {
       this._input.classList.add("quiz-input__field--wrong");
     }
     this._announceResult(correct, this._target);
-    this._fire({ correct }, false);
+    this._fire({ correct, guess }, false);
   }
 
   _handleSkip() {

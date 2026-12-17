@@ -1,9 +1,11 @@
 import * as settings from "./settings.js";
+import { isOxfordAudio } from "../utils/audio-url.js";
 
 let _enabled = null;
 let _audioCtx = null;
 let _sharedAudio = null;
 let _playRequest = 0;
+let _source;
 let _listeners = new Set();
 
 export function isSoundEnabled() {
@@ -19,25 +21,19 @@ settings.onChange((key) => {
   if (key === "soundEnabled") refreshSoundSetting();
 });
 
+function notifyAudio(state) {
+  for (const fn of _listeners) {
+    try { fn({ state, source: _source }); } catch (e) {}
+  }
+}
+
 function ensureAudio() {
   if (!_sharedAudio && typeof Audio !== "undefined") {
     _sharedAudio = new Audio();
     _sharedAudio.preload = "none";
-    _sharedAudio.addEventListener("ended", () => {
-      for (const fn of _listeners) {
-        try { fn({ state: "ended" }); } catch (e) {}
-      }
-    });
-    _sharedAudio.addEventListener("error", () => {
-      for (const fn of _listeners) {
-        try { fn({ state: "error" }); } catch (e) {}
-      }
-    });
-    _sharedAudio.addEventListener("playing", () => {
-      for (const fn of _listeners) {
-        try { fn({ state: "playing" }); } catch (e) {}
-      }
-    });
+    for (const state of ["ended", "error", "playing"]) {
+      _sharedAudio.addEventListener(state, () => notifyAudio(state));
+    }
   }
   return _sharedAudio;
 }
@@ -47,12 +43,14 @@ export function onAudioState(fn) {
   return () => _listeners.delete(fn);
 }
 
-export async function playAudioUrl(url, { signal } = {}) {
-  if (!url || signal?.aborted) return false;
+export async function playAudioUrl(url, { signal, source } = {}) {
+  if (!isOxfordAudio(url) || signal?.aborted) return false;
+  const request = ++_playRequest;
+  if (_source) notifyAudio("interrupted");
+  _source = source;
   try {
     const audio = ensureAudio();
     if (!audio) return false;
-    const request = ++_playRequest;
     signal?.addEventListener("abort", () => {
       if (request !== _playRequest) return;
       audio.pause();
@@ -63,6 +61,7 @@ export async function playAudioUrl(url, { signal } = {}) {
     await audio.play();
     return request === _playRequest && !signal?.aborted;
   } catch (e) {
+    if (request === _playRequest && !signal?.aborted) notifyAudio("error");
     return false;
   }
 }

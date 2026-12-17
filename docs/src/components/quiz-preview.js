@@ -1,6 +1,8 @@
 import * as i18n from "../services/i18n.js";
+import * as settings from "../services/settings.js";
 import { escapeHtml, escapeAttr } from "../utils/html.js";
 import { BaseQuizElement } from "./base-quiz-element.js";
+import { phraseMarkup } from "./phrase.js";
 import "./audio-player.js";
 import "./icon.js";
 
@@ -51,7 +53,7 @@ class QuizPreview extends BaseQuizElement {
             <div class="quiz-preview__meta">
               ${word.type ? `<span class="quiz-preview__type">${escapeHtml(word.type)}</span>` : ""}
               ${word.level ? `<span class="quiz-preview__level">${escapeHtml(word.level)}</span>` : ""}
-              <span class="quiz-preview__phonetic">${escapeHtml(word.phonetics?.us || "")}</span>
+              <span class="quiz-preview__phonetic">${escapeHtml(word.phonetics?.[settings.get("accent")] || "")}</span>
             </div>
           </div>
           <div class="quiz-preview__translation">${escapeHtml(translation)}</div>
@@ -61,6 +63,7 @@ class QuizPreview extends BaseQuizElement {
               data-uk="${escapeAttr(word.audio?.uk_mp3 || "")}"
             ></audio-player>
           </div>
+          ${phraseMarkup(word.id, lang)}
           ${
             example
               ? `<div class="quiz-preview__example">

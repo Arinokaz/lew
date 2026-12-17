@@ -1,24 +1,27 @@
-import db, { isImported } from "../services/db.js";
+import { isImported, withTimeout } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import {
-  normalizeProgress,
-  getDailyLearnPool,
+  todayKey,
+  getDailyLearnGroup,
+  shuffleLearnGroup,
   getDebtByLevel,
+  DAILY_CAP,
+  normalizeProgress,
 } from "../services/srs.js";
-import { ensureTodayStats, addSessionBonus } from "../services/stats.js";
+import { ensureTodayStats } from "../services/stats.js";
 import {
   buildQuiz,
   QUIZ_TYPES,
 } from "../services/quiz-factory.js";
 import { toastError } from "../components/toast.js";
-import { shuffleInPlace } from "../services/random.js";
 import { escapeHtml } from "../utils/html.js";
 import { renderQuizSelector, bindQuizSelector } from "../quiz-selector.js";
 import { setQuizActive } from "../quiz-state.js";
-import { bindQuizAnswer } from "../quiz-session.js";
+import { bindQuizAnswer, finishQuiz, quizScope } from "../quiz-session.js";
 import { showSessionResult } from "../components/session-result.js";
+import { groupProgress, wordProgress } from "../components/study-progress.js";
 import "../components/quiz-choice.js";
 import "../components/quiz-letters.js";
 import "../components/quiz-input.js";
@@ -27,8 +30,6 @@ import "../components/quiz-preview.js";
 import "../components/progress-bar.js";
 import "../components/audio-player.js";
 import "../components/icon.js";
-
-const SESSION_BONUS = 25;
 
 export async function mount(outlet) {
   if (!(await isImported())) {
@@ -47,14 +48,15 @@ export async function mount(outlet) {
   outlet.innerHTML = `<div class="learn-page"><div class="empty-state" role="status" aria-live="polite"><div class="spinner" aria-label="${escapeHtml(i18n.t("common.loading"))}"></div></div></div>`;
 
   try {
+    const scope = await quizScope(() => active);
     await ensureTodayStats();
-    const dailyNorm = settings.get("dailyNorm");
+    const day = todayKey();
     const activeLevels = settings.get("activeLevels");
     const translationLang = settings.get("translationLang");
 
     const [pool, debt] = await Promise.all([
-      getDailyLearnPool(activeLevels, dailyNorm),
-      getDebtByLevel(activeLevels),
+      getDailyLearnGroup(activeLevels, settings.get("dailyNorm")),
+      getDebtByLevel(activeLevels, { includeMastered: true }),
     ]);
 
     if (!active) return cleanup;
@@ -71,11 +73,11 @@ export async function mount(outlet) {
     }
 
     if (debt.total > 0) {
-      showDebtWarning(outlet, pool, translationLang, dailyNorm, activeLevels, debt, () => active);
+      showDebtWarning(outlet, pool, translationLang, day, activeLevels, debt, scope);
       return cleanup;
     }
 
-    showQuizSelector(outlet, pool, translationLang, dailyNorm, activeLevels, () => active);
+    showQuizSelector(outlet, pool, translationLang, day, activeLevels, scope);
   } catch (e) {
     console.error("[learn]", e);
     if (active) {
@@ -92,7 +94,7 @@ export async function mount(outlet) {
   return cleanup;
 }
 
-function showDebtWarning(outlet, pool, translationLang, dailyNorm, activeLevels, debt, isActive) {
+function showDebtWarning(outlet, pool, translationLang, day, activeLevels, debt, scope) {
   outlet.innerHTML = `
     <div class="learn-page">
       <h1 class="page__title" data-companion-zone="review-notice">${i18n.t("learn.title")}</h1>
@@ -109,78 +111,82 @@ function showDebtWarning(outlet, pool, translationLang, dailyNorm, activeLevels,
     </div>
   `;
   outlet.querySelector("#debt-repeat")?.addEventListener("click", () => {
-    if (!isActive()) return;
+    if (!scope.isActive()) return;
     router.go("/repeat");
   });
   outlet.querySelector("#debt-learn")?.addEventListener("click", () => {
-    if (!isActive()) return;
-    showQuizSelector(outlet, pool, translationLang, dailyNorm, activeLevels, isActive);
+    if (!scope.isActive()) return;
+    showQuizSelector(outlet, pool, translationLang, day, activeLevels, scope);
   });
 }
 
-function showQuizSelector(outlet, pool, translationLang, dailyNorm, activeLevels, isActive) {
+function secured(item) {
+  return !item.stale && normalizeProgress(item.progress).accumulatedToday === DAILY_CAP;
+}
+
+function showQuizSelector(outlet, pool, translationLang, day, activeLevels, scope) {
   outlet.innerHTML = `
     <div class="learn-page">
-      ${renderQuizSelector({ items: QUIZ_TYPES, poolSize: pool.length, prefix: "learn", withPreview: true })}
+      ${renderQuizSelector({ items: QUIZ_TYPES, poolSize: pool.length, prefix: "learn", withPreview: true, secured: pool.every(secured) })}
+      ${groupProgress(pool)}
     </div>
   `;
   bindQuizSelector(outlet, (quizType) => {
+    if (todayKey() !== day) return router.replace("/learn", { force: true });
     setQuizActive(true);
-    runSession(outlet, pool, translationLang, quizType, dailyNorm, activeLevels, isActive);
+    runSession(outlet, pool, translationLang, quizType, day, activeLevels, scope);
   });
 }
 
-async function runSession(outlet, pool, translationLang, quizType, dailyNorm, activeLevels, isActive) {
-  let answers = [];
+function runSession(outlet, pool, translationLang, quizType, day, activeLevels, scope) {
+  const { isActive, generation } = scope;
+  const answers = [];
   let sessionStart = Date.now();
-  const wordIds = pool.map((w) => w.id);
-  const progressById = new Map();
-  try {
-    const stored = await db.progress.bulkGet(wordIds);
-    for (let i = 0; i < stored.length; i++) {
-      if (stored[i]) progressById.set(wordIds[i], stored[i]);
-    }
-  } catch (e) {
-    console.error("[learn] batch progress load", e);
-  }
-
-  const items = pool.map((word) => {
-    const p = progressById.get(word.id) || null;
-    const pts = p?.points || 0;
-    return {
-      word,
-      progress: p,
-      graduated: pts >= 20,
-      seenInSession: false,
-    };
-  });
-  shuffleInPlace(items);
+  const items = [...pool];
+  for (const item of items) item.seenInSession = false;
+  shuffleLearnGroup(items);
 
   const draw = async () => {
     if (!isActive()) return;
     const idx = items.findIndex((it) => !it.seenInSession);
     if (idx === -1) {
-      const minutes = Math.max(1, Math.round((Date.now() - sessionStart) / 60000));
-      const bonus = answers.some(answer => !answer.unavailable) ? SESSION_BONUS : 0;
-      if (bonus) await addSessionBonus(bonus, minutes);
+      const bonus = await finishQuiz(answers, sessionStart, generation);
+      const groupDone = answers.length === items.length && answers.every(secured);
+      let due;
+      if (groupDone && isActive()) {
+        try {
+          const debt = await withTimeout(getDebtByLevel(activeLevels, { includeMastered: true }), 2500);
+          due = debt?.total;
+        } catch (error) {
+          console.error("[learn] remaining debt", error);
+        }
+      }
       if (!isActive()) return;
       setQuizActive(false);
       showSessionResult(outlet, answers, bonus, i18n.t("learn.repeatSession"), () => {
         if (!isActive()) return;
+        if (day !== todayKey() || answers.some(answer => answer.stale)) return router.replace("/learn", { force: true });
+        window.scrollTo({ top: 0, behavior: "instant" });
         setQuizActive(true);
-        shuffleInPlace(items);
+        shuffleLearnGroup(items);
         for (const it of items) it.seenInSession = false;
         answers.length = 0;
         sessionStart = Date.now();
         draw();
-      });
+      }, () => {
+        if (!isActive()) return;
+        if (day !== todayKey() || answers.some(answer => answer.stale)) return router.replace("/learn", { force: true });
+        window.scrollTo({ top: 0, behavior: "instant" });
+        showQuizSelector(outlet, pool, translationLang, day, activeLevels, scope);
+      }, { groupDone, due });
       return;
     }
     const item = items[idx];
 
     let card;
     try {
-      card = await buildQuiz(quizType, item.word, translationLang, activeLevels);
+      // The fixed group may still need distractors from a level disabled until tomorrow.
+      card = await buildQuiz(quizType, item.word, translationLang, [item.word.level]);
     } catch (e) {
       console.error("[quiz build]", e);
       item.seenInSession = true;
@@ -193,38 +199,21 @@ async function runSession(outlet, pool, translationLang, quizType, dailyNorm, ac
       if (result.progress) item.progress = result.progress;
       item.seenInSession = true;
       draw();
-    }, isActive);
+    }, scope);
   };
 
   draw();
 }
 
-function drawGraduatedNotice(progress) {
-  if (!progress || (progress.accumulatedToday || 0) < 20) return "";
-  return `<div class="graduated-note">${escapeHtml(i18n.t("learn.alreadyDoneNotice"))}</div>`;
-}
-
-function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) {
+function drawQuiz(outlet, item, idx, total, card, quizType, onResult, scope) {
   const { word } = item;
-  const progress = normalizeProgress(item.progress);
-  const accumulated = progress.accumulatedToday || 0;
-  const points = progress.points || 0;
 
   outlet.innerHTML = `
     <div class="learn-page">
       <div class="quiz">
         <div class="quiz__progress"><span>${i18n.t("quiz.progress", idx + 1, total)}</span><strong>${i18n.t(`quizType.${quizType}`)}</strong></div>
         <progress-bar value="${idx}" max="${total}"></progress-bar>
-        <details class="word-progress"><summary>${i18n.t("quiz.wordProgress")}</summary>
-          <div class="word-progress__row">
-            <span class="word-progress__pts">${points}/100</span>
-            <span class="word-progress__today">${i18n.t("learn.todayProgress", accumulated, 20)}</span>
-          </div>
-          <div class="word-progress__bar" aria-hidden="true">
-            <div class="word-progress__bar-fill" style="width:${Math.min(100, (accumulated / 20) * 100)}%"></div>
-          </div>
-        </details>
-        ${accumulated >= 20 ? drawGraduatedNotice(progress) : ""}
+        ${wordProgress(item.progress)}
         <div id="quiz-mount"><div data-companion-zone="lesson" aria-hidden="true"></div></div>
       </div>
     </div>
@@ -238,5 +227,5 @@ function drawQuiz(outlet, item, idx, total, card, quizType, onResult, isActive) 
   }
   mountEl.appendChild(quizEl);
 
-  bindQuizAnswer(quizEl, word, quizType, "learn", onResult, isActive);
+  bindQuizAnswer(quizEl, word, quizType, "learn", onResult, scope, item.progress);
 }

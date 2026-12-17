@@ -68,7 +68,7 @@ class QuizChoice extends BaseQuizElement {
     this.innerHTML = `
       <div class="quiz">
         <div class="quiz__prompt">
-          <div class="quiz__prompt-headword">${escapeHtml(prompt)}</div>
+          ${hasAudio ? "" : `<div class="quiz__prompt-headword">${escapeHtml(prompt)}</div>`}
           ${typeBadge}
           ${
             hasAudio
@@ -152,7 +152,7 @@ class QuizChoice extends BaseQuizElement {
     });
 
     this._announceResult(correct, this._options[this._correctIndex] || "");
-    this._fire({ correct, index: idx }, skipped);
+    this._fire({ correct, index: idx, guess: this._options[idx] }, skipped);
   }
 }
 

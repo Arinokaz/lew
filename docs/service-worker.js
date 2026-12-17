@@ -1,4 +1,4 @@
-const APP_CACHE = "lew-app-v1.22.0";
+const APP_CACHE = "lew-app-v1.39.1";
 const DATA_CACHE = "lew-data-v1.3.1";
 const AUDIO_CACHE = "lew-audio-v1.3.1";
 
@@ -6,6 +6,7 @@ const APP_SHELL = [
   "./",
   "./index.html",
   "./404.html",
+  "./route.js",
   "./manifest.json",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
@@ -25,12 +26,16 @@ const APP_SHELL = [
   "./src/quiz-state.js",
   "./src/utils/html.js",
   "./src/utils/text.js",
+  "./src/utils/audio-url.js",
   "./src/services/db.js",
   "./src/services/srs.js",
   "./src/services/import.js",
   "./src/services/learning-card.js",
   "./data/learning-cards.js",
+  "./data/phrases.js",
+  "./src/services/phrases.js",
   "./src/services/storage.js",
+  "./src/services/storage-status.js",
   "./src/services/settings.js",
   "./src/services/i18n.js",
   "./src/services/date.js",
@@ -54,7 +59,11 @@ const APP_SHELL = [
   "./src/components/companion-gestures.js",
   "./src/components/dialog.js",
   "./src/components/app-shell.js",
+  "./src/components/backup-action.js",
   "./src/components/session-result.js",
+  "./src/components/study-progress.js",
+  "./src/components/answer-review.js",
+  "./src/components/phrase.js",
   "./src/components/toast.js",
   "./src/components/word-card.js",
   "./src/components/audio-player.js",
@@ -135,7 +144,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (req.mode === "navigate") {
+  if (req.mode === "navigate" && url.origin === self.location.origin) {
     event.respondWith(navigationStrategy(req));
     return;
   }
@@ -148,7 +157,8 @@ self.addEventListener("fetch", (event) => {
 
 function isOxfordAudio(url) {
   return (
-    url.hostname === "www.oxfordlearnersdictionaries.com" &&
+    url.origin === "https://www.oxfordlearnersdictionaries.com" &&
+    url.pathname.startsWith("/media/english/") &&
     (url.pathname.endsWith(".mp3") || url.pathname.endsWith(".ogg"))
   );
 }
@@ -158,7 +168,7 @@ async function audioStrategy(req) {
   const cached = await cache.match(req);
   if (cached) return cached;
   try {
-    const res = await fetch(new Request(req.url, { mode: "no-cors" }));
+    const res = await fetch(new Request(req.url, { mode: "no-cors", credentials: "omit", referrerPolicy: "no-referrer" }));
     if (res && (res.ok || res.type === "opaque")) {
       try { await cache.put(req, res.clone()); } catch (e) {}
     }
@@ -172,11 +182,7 @@ async function navigationStrategy(req) {
   const cache = await caches.open(APP_CACHE);
   try {
     const res = await fetch(req);
-    if (res.ok) {
-      try { await cache.put(req, res.clone()); } catch (e) {}
-      return res;
-    }
-    if (res.status === 404 || res.status === 0) {
+    if (res.status === 404 || res.status === 0 || res.status >= 500) {
       const cached = await cache.match("./index.html");
       if (cached) return cached;
     }

@@ -2,10 +2,11 @@ import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import { isImported } from "../services/db.js";
-import { toastError, toastSuccess } from "../components/toast.js";
+import { toastError } from "../components/toast.js";
+import { bindBackupImport } from "../components/backup-action.js";
 import "../components/progress-bar.js";
 
-const STEPS = ["welcome", "lang-ui", "lang-tr", "norm", "import", "done"];
+const STEPS = ["welcome", "lang-ui", "lang-tr", "level", "norm", "import", "done"];
 
 export async function mount(outlet) {
   if (await isImported()) {
@@ -22,6 +23,7 @@ export async function mount(outlet) {
     uiLang: settings.get("uiLang"),
     translationLang: settings.get("translationLang"),
     dailyNorm: settings.get("dailyNorm"),
+    level: settings.get("activeLevels")[0] || "A1",
     importProgress: 0,
     importError: null,
   };
@@ -31,14 +33,15 @@ export async function mount(outlet) {
     if (!mounted) return;
     outlet.innerHTML = renderStep(state);
     bindStep(outlet, state, render, advance, back);
-    if (renderedStep !== undefined && renderedStep !== state.step) {
+    const view = `${state.step}:${state.placement?.index ?? (state.suggestion ? "result" : "")}`;
+    if (renderedStep !== undefined && renderedStep !== view) {
       const heading = outlet.querySelector("h1");
       if (heading) {
         heading.tabIndex = -1;
         heading.focus();
       }
     }
-    renderedStep = state.step;
+    renderedStep = view;
   };
 
   const advance = async () => {
@@ -47,7 +50,7 @@ export async function mount(outlet) {
     if (STEPS[nextStep] === "import") {
       state.step = nextStep;
       render();
-      await runImport(outlet, state, render);
+      await runImport(state, render);
     } else {
       state.step = nextStep;
       render();
@@ -98,6 +101,8 @@ function renderStep(state) {
             <button class="btn btn--large btn--block" data-action="next" type="button">
               ${i18n.t("onboarding.setUp")}
             </button>
+            <button type="button" class="btn btn--ghost btn--block" id="btn-import">${i18n.t("onboarding.restore")}</button>
+            <input type="file" id="file-import" accept="application/json" hidden />
           </div>
         </div>
       `;
@@ -149,12 +154,61 @@ function renderStep(state) {
         </div>
       `;
     }
+    case "level": {
+      const { placement, suggestion } = state;
+      const card = placement?.cards[placement.index];
+      if (card) return `
+        <div class="onboarding onboarding--level">
+          ${indicators}
+          <p>${i18n.t("study.probe")} · ${placement.index + 1}/${placement.cards.length}</p>
+          <h1 class="page__title" lang="en">${escapeHtml(card.word)}</h1>
+          <div class="onboarding__choices">
+            ${card.options.map((option, i) => `<button class="btn onboarding__choice" data-probe="${i}" type="button" lang="${state.translationLang === "ua" ? "uk" : "ru"}">${escapeHtml(option.text)}</button>`).join("")}
+            <button type="button" class="btn btn--secondary" data-probe="-1">${i18n.t("study.notSure")}</button>
+          </div>
+          <button type="button" class="btn btn--ghost" data-manual>${i18n.t("study.manual")}</button>
+        </div>`;
+      if (suggestion) {
+        const { level, correct, total, scores } = suggestion;
+        const reason = level === "C1" ? "allKnown" : scores[level] === 0 ? "newBand" : "mixedBand";
+        return `
+          <div class="onboarding onboarding--level">
+            ${indicators}
+            <h1 class="page__title">${i18n.t("study.suggestion", { level })}</h1>
+            <div class="placement-score">
+              <strong>${i18n.t("study.probeScore", { correct, total })}</strong>
+              <dl>${Object.entries(scores).map(([band, n]) =>
+                `<div><dt>${band}</dt><dd>${n}/2</dd></div>`).join("")}</dl>
+            </div>
+            <p>${i18n.t(`study.${reason}`, { level })}</p>
+            <p class="text-muted">${i18n.t("study.probeHint")}</p>
+            <button type="button" class="btn" data-action="next">${i18n.t("study.useLevel", { level })}</button>
+            <button type="button" class="btn btn--secondary" data-manual>${i18n.t("study.manual")}</button>
+          </div>`;
+      }
+      return `
+        <div class="onboarding onboarding--level">
+          ${indicators}
+          <h1 class="page__title">${i18n.t("study.startLevel")}</h1>
+          <p class="text-muted">${i18n.t("study.levelHint")}</p>
+          <button class="btn btn--secondary" data-placement type="button">${i18n.t("study.check")}</button>
+          <div class="onboarding__choices">
+            ${settings.CEFR_LEVELS.map(level => `<button type="button" class="btn onboarding__choice level-choice" data-level="${level}" aria-pressed="${level === state.level}">
+              <span><strong>${level}</strong> · ${i18n.t(`study.${level}`)}</span></button>`).join("")}
+          </div>
+          <div class="row row--between">
+            <button class="btn btn--ghost" data-action="back" type="button">${i18n.t("onboarding.back")}</button>
+            <button class="btn" data-action="next" type="button">${i18n.t("onboarding.next")}</button>
+          </div>
+        </div>`;
+    }
     case "norm": {
-      const opts = [5, 10, 15, 20, 25];
+      const opts = settings.DAILY_NORM_OPTIONS;
       return `
         <div class="onboarding">
           ${indicators}
           <h1 class="page__title">${i18n.t("onboarding.stepNorm")}</h1>
+          <p class="text-muted">${i18n.t("study.normHint")}</p>
           <div class="segmented" role="radiogroup" data-norm-group>
             ${opts
               .map(
@@ -209,11 +263,43 @@ function renderStep(state) {
 }
 
 function bindStep(outlet, state, render, advance, back) {
+  if (state.step === 0) bindBackupImport(outlet, () => router.replace("/"));
+  outlet.querySelectorAll("[data-level]").forEach(btn => btn.addEventListener("click", () => {
+    state.level = btn.dataset.level;
+    render();
+    outlet.querySelector(`[data-level="${state.level}"]`).focus();
+  }));
+  outlet.querySelector("[data-placement]")?.addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const { startPlacement } = await import("../services/learning-card.js");
+      if (!outlet.contains(button)) return;
+      state.placement = startPlacement(state.translationLang);
+      render();
+    } catch {
+      button.disabled = false;
+      toastError(i18n.t("common.loadError"));
+    }
+  });
+  outlet.querySelector("[data-manual]")?.addEventListener("click", () => {
+    state.placement = null;
+    state.suggestion = null;
+    render();
+  });
+  outlet.querySelectorAll("[data-probe]").forEach(btn => btn.addEventListener("click", () => {
+    state.suggestion = state.placement.answer(Number(btn.dataset.probe));
+    if (state.suggestion) {
+      state.placement = null;
+      state.level = state.suggestion.level;
+    }
+    render();
+  }));
   outlet.querySelector("[data-action='retry']")?.addEventListener("click", () => {
     state.importError = null;
     state.importProgress = 0;
     render();
-    runImport(outlet, state, render);
+    runImport(state, render);
   });
   outlet.querySelectorAll("[data-action='next']").forEach((btn) =>
     btn.addEventListener("click", () => {
@@ -254,23 +340,16 @@ function bindStep(outlet, state, render, advance, back) {
   });
 }
 
-async function runImport(outlet, state, render) {
+async function runImport(state, render) {
   try {
-    settings.set("uiLang", state.uiLang);
-    settings.set("translationLang", state.translationLang);
-    settings.set("dailyNorm", state.dailyNorm);
-    settings.set("activeLevels", ["A1", "A2", "B1", "B2", "C1"]);
-    settings.set("accent", "us");
-    settings.applyTheme();
-
     const { importFromUrl } = await import("../services/import.js");
-    const { imported } = await importFromUrl("./data/words.json", (done, total) => {
+    await importFromUrl("./data/words.json", (done, total) => {
       state.importProgress = Math.round((done / total) * 100);
       render();
     });
+    settings.set("activeLevels", settings.CEFR_LEVELS.slice(settings.CEFR_LEVELS.indexOf(state.level)));
     state.importProgress = 100;
     state.step = STEPS.indexOf("done");
-    toastSuccess(i18n.t("onboarding.importSuccess"));
     render();
   } catch (e) {
     console.error("[onboarding]", e);

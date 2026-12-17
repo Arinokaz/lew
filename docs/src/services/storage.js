@@ -1,5 +1,9 @@
 const PREFIX = "lew.";
 
+function reportFailure() {
+  if (typeof window !== "undefined" && window.Event) window.dispatchEvent(new window.Event("lew:storage-error"));
+}
+
 export function get(key, fallback = null) {
   try {
     const raw = localStorage.getItem(PREFIX + key);
@@ -17,6 +21,7 @@ export function set(key, value) {
     return true;
   } catch (e) {
     console.warn("[storage] set failed", key, e);
+    reportFailure();
     return false;
   }
 }
@@ -27,6 +32,7 @@ export function remove(key) {
     return true;
   } catch (e) {
     console.warn("[storage] remove failed", key, e);
+    reportFailure();
     return false;
   }
 }

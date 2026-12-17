@@ -156,6 +156,13 @@ lew-companion[data-mood="wonder"] .companion-face::after {
 .companion-orb {
   touch-action: manipulation;
 }
+.companion-orb[data-caption]::after {
+  content: attr(data-caption);
+  color: var(--color-primary-soft-fg);
+  background: var(--color-primary-soft);
+  border-radius: var(--radius-sm);
+  font: 600 10px/1.3 system-ui, sans-serif;
+}
 .companion-orb > lew-icon {
   display: grid;
   place-items: center;
@@ -168,13 +175,24 @@ lew-companion[data-mood="wonder"] .companion-face::after {
   box-shadow: var(--shadow-sm);
 }
 .session-result__award {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) calc(var(--tap-min) + var(--space-2)) var(--tap-min);
+  display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
+.session-result__award .session-result__perch { flex: 0 0 calc(var(--tap-min) + var(--space-2)); }
+.session-result__note {
+  flex: 1;
+  padding: var(--space-2) var(--space-3);
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-sm);
+  border-radius: var(--radius-md) var(--radius-md) var(--radius-md) var(--space-1);
+  color: var(--color-primary-soft-fg);
+  background: var(--color-primary-soft);
+}
+app-shell:has(lew-companion[resting]) .session-result__note { visibility: hidden; }
 .session-result__perch { min-height: calc(var(--tap-min) + var(--space-2)); }
 .companion-postcard-token {
+  flex: 0 0 var(--tap-min);
   display: grid;
   place-items: center;
   min-height: var(--tap-min);
@@ -182,6 +200,13 @@ lew-companion[data-mood="wonder"] .companion-face::after {
   touch-action: manipulation;
 }
 .companion-postcard-token > * { grid-area: 1 / 1; }
+.companion-postcard-token:has(small) { flex-basis: 5rem; }
+.companion-postcard-token small {
+  grid-area: 2 / 1;
+  color: var(--color-primary-soft-fg);
+  font-size: var(--font-size-xs);
+}
+.companion-postcard-token:disabled small { display: none; }
 .companion-postcard-token__paper {
   width: 30px;
   height: 36px;

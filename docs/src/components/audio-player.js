@@ -1,6 +1,6 @@
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
-import { onAudioState } from "../services/audio.js";
+import { onAudioState, playAudioUrl } from "../services/audio.js";
 import "./icon.js";
 
 class AudioPlayer extends HTMLElement {
@@ -10,10 +10,13 @@ class AudioPlayer extends HTMLElement {
 
   connectedCallback() {
     this._render();
-    this._unsubState = onAudioState((e) => this._setState(e.state));
+    this._unsubState = onAudioState(({ source, state }) => {
+      if (source && source === this._source) this._setState(state);
+    });
   }
 
   disconnectedCallback() {
+    this._source = null;
     if (this._unsubState) {
       this._unsubState();
       this._unsubState = null;
@@ -25,13 +28,14 @@ class AudioPlayer extends HTMLElement {
   }
 
   _setState(state) {
-    if (!this._mainBtn) return;
-    this._mainBtn.setAttribute("aria-busy", state === "playing" ? "true" : "false");
-    if (state === "error") {
-      this._mainBtn.classList.add("audio-player__btn--error");
-    } else {
-      this._mainBtn.classList.remove("audio-player__btn--error");
+    if (state === "interrupted") {
+      this._button.setAttribute("aria-busy", "false");
+      this._source = null;
+      return;
     }
+    this._button.setAttribute("aria-busy", String(state === "playing"));
+    this._button.classList.toggle("audio-player__btn--error", state === "error");
+    this.querySelector("[role=status]").textContent = state === "error" ? i18n.t("audio.error") : "";
   }
 
   _render() {
@@ -56,6 +60,7 @@ class AudioPlayer extends HTMLElement {
             </button>`
           : ""
       }
+      <span class="audio-player__status" role="status"></span>
     `;
     const btns = this.querySelectorAll(".audio-player__btn");
     this._mainBtn = btns[0];
@@ -74,10 +79,18 @@ class AudioPlayer extends HTMLElement {
     this._urls = { us: usUrl || ukUrl, uk: ukUrl || usUrl };
   }
 
-  play(accent) {
+  async play(accent = settings.get("accent")) {
     const url = this._urls[accent];
-    if (!url) return;
-    import("../services/audio.js").then(({ playAudioUrl }) => playAudioUrl(url)).catch(() => {});
+    for (const button of this.querySelectorAll("button")) {
+      button.classList.remove("audio-player__btn--error");
+      button.setAttribute("aria-busy", "false");
+    }
+    this._button = this.querySelector(`.audio-player__btn--accent-${accent}`) || this._mainBtn;
+    const source = Symbol();
+    this._source = source;
+    this._setState("loading");
+    const played = await playAudioUrl(url, { source });
+    if (!played && source === this._source && this.isConnected) this._setState("error");
   }
 }
 

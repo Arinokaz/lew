@@ -77,6 +77,15 @@ async function main() {
 
   writeFileSync(`${OUT}/index.html`, indexHtml);
 
+  const shell = worker.match(/const APP_SHELL = (\[[^;]+\]);/)[1];
+  const paths = [...shell.matchAll(/"(\.\/[^"]*)"/g)].map(match => match[1]);
+  if (!paths.includes("./lew.bundle.js") || !indexHtml.includes('src="./lew.bundle.js"')) {
+    throw new Error("Missing bundle in offline shell");
+  }
+  for (const path of paths) {
+    statSync(join(OUT, path));
+  }
+
   const stats = (p) => {
     const s = statSync(p);
     return (s.size / 1024).toFixed(1) + " KB";

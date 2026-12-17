@@ -1,7 +1,9 @@
+import { isOxfordAudio } from "../utils/audio-url.js";
+
 const CACHE_NAME = "lew-audio-v1.3.1";
 
 export async function getCached(url) {
-  if (!url) return null;
+  if (!isOxfordAudio(url)) return null;
   try {
     const cache = await caches.open(CACHE_NAME);
     return await cache.match(url);
@@ -14,7 +16,7 @@ export async function precacheUrls(urls, onProgress) {
   const total = urls.length;
   let done = 0;
   for (const url of urls) {
-    if (!url) {
+    if (!isOxfordAudio(url)) {
       done += 1;
       continue;
     }
@@ -22,7 +24,7 @@ export async function precacheUrls(urls, onProgress) {
       const cache = await caches.open(CACHE_NAME);
       const cached = await cache.match(url);
       if (!cached) {
-        const res = await fetch(new Request(url, { mode: "no-cors" }));
+        const res = await fetch(new Request(url, { mode: "no-cors", credentials: "omit", referrerPolicy: "no-referrer" }));
         if (res && (res.ok || res.type === "opaque")) {
           await cache.put(url, res.clone());
         }

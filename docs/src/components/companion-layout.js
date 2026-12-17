@@ -164,7 +164,7 @@ export function collectPerches(shell, orbit) {
       return;
     }
     const perch = findPerch(area, blocked, orbit);
-    if (perch) places.push({ ...perch, id, inPage, zone });
+    if (perch) places.push({ ...perch, id, inPage, zone, home: id === "finish" });
   }
 
   for (const zone of shell.querySelectorAll("[data-companion-zone]")) {

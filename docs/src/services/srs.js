@@ -1,6 +1,7 @@
-import db, { invalidateCache } from "./db.js";
-import { startOfDay, todayKey } from "./date.js";
-import { CEFR_LEVELS } from "./settings.js";
+import db, { getWordLevels, invalidateCache } from "./db.js";
+import { pickN, shuffleInPlace } from "./random.js";
+import { addDays, endOfDay, startOfDay, todayKey } from "./date.js";
+import { CEFR_LEVELS, DAILY_NORM_OPTIONS } from "./settings.js";
 import * as storage from "./storage.js";
 
 export { CEFR_LEVELS };
@@ -15,33 +16,73 @@ const LEVEL_TOTALS = {
 
 const DAILY_POOL_KEY_PREFIX = "learnDailyPool.";
 
-function loadDailySnapshot(storageKey) {
-  const raw = storage.get(storageKey, null);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  if (!Array.isArray(raw.ids)) return null;
-  return raw;
+export async function dailySnapshot(day = todayKey(), migrate = false) {
+  const saved = await db.meta.get("dailyPool");
+  if (saved !== undefined) return saved?.day === day ? saved : null;
+  // Only pre-v6 installations can have a group outside IndexedDB.
+  const raw = storage.get(DAILY_POOL_KEY_PREFIX + day);
+  if (!DAILY_NORM_OPTIONS.includes(raw?.quota) || !Array.isArray(raw.ids) ||
+      !raw.ids.length || raw.ids.length > raw.quota || new Set(raw.ids).size !== raw.ids.length ||
+      !raw.ids.every(id => Number.isSafeInteger(id) && id >= 0)) return null;
+  const snapshot = { day, quota: raw.quota, ids: raw.ids };
+  if (migrate) await db.meta.put(snapshot, "dailyPool");
+  return snapshot;
+}
+
+export async function startedDailyQuota(day = todayKey(), snapshot) {
+  snapshot ??= await dailySnapshot(day);
+  if (!snapshot?.ids.length) return null;
+  const cards = await db.progress.bulkGet(snapshot.ids);
+  return cards.some(card => card?.lastTouchedDate === day) ? snapshot.quota : null;
+}
+
+export function dailyLevelsKey(activeLevels) {
+  return CEFR_LEVELS.filter(level => activeLevels.includes(level)).join(",");
 }
 
 export async function getDailyLearnPool(activeLevels, dailyNorm) {
   const quota = Math.max(0, safeInt(dailyNorm, 0));
-  const today = todayKey();
-  const storageKey = DAILY_POOL_KEY_PREFIX + today;
-
-  const snapshot = loadDailySnapshot(storageKey);
-  if (snapshot && snapshot.quota === quota) {
-    const words = await db.words.bulkGet(snapshot.ids);
-    if (words.length && words.every(word => word && activeLevels.includes(word.level))) return words;
-  }
-
-  const fresh = await getNewWordPool(activeLevels, quota);
-  const ids = fresh.map((w) => w.id);
-  storage.set(storageKey, { quota, ids });
-  return fresh;
+  // Serialize the initial draw across tabs, including migration of a started group.
+  return db.transaction("rw", db.meta, db.words, db.progress, async () => {
+    const day = todayKey();
+    const snapshot = await dailySnapshot(day, true);
+    const levels = dailyLevelsKey(activeLevels);
+    if (snapshot?.ids.length) {
+      const words = await db.words.bulkGet(snapshot.ids);
+      const matches = snapshot.quota === quota && (snapshot.levels === undefined || snapshot.levels === levels) &&
+        words.every(word => word && activeLevels.includes(word.level));
+      // Preferences can change tomorrow's draw, never the contents of a started group.
+      if (matches || (words.every(Boolean) && await startedDailyQuota(day, snapshot))) {
+        if (snapshot.levels === undefined) await db.meta.put({ ...snapshot, levels }, "dailyPool");
+        return words;
+      }
+    }
+    const fresh = await getNewWordPool(activeLevels, quota);
+    await db.meta.put({ day, quota, levels, ids: fresh.map(w => w.id) }, "dailyPool");
+    return fresh;
+  });
 }
 
 export function clearDailyLearnPool() {
-  const today = todayKey();
-  storage.remove(DAILY_POOL_KEY_PREFIX + today);
+  return db.meta.put(null, "dailyPool");
+}
+
+export async function getDailyLearnGroup(activeLevels, quota) {
+  const words = await getDailyLearnPool(activeLevels, quota);
+  const progress = await db.progress.bulkGet(words.map(word => word.id));
+  return words.map((word, i) => ({ word, progress: progress[i] }));
+}
+
+export function shuffleLearnGroup(items, rng = Math.random) {
+  shuffleInPlace(items, rng);
+  const half = Math.ceil(items.length / 2);
+  const finished = item => normalizeProgress(item.progress).accumulatedToday === DAILY_CAP;
+  // Give an unfinished card a second chance at an early slot without sorting the group.
+  for (let i = half; i < items.length; i++) {
+    if (!finished(items[i]) && finished(items[i - half]) && rng() < 0.5) {
+      [items[i], items[i - half]] = [items[i - half], items[i]];
+    }
+  }
 }
 
 export const MIN_EF = 1.3;
@@ -118,12 +159,9 @@ export function normalizeProgress(progress, today = todayKey()) {
   if (base.previewAccumulatedToday > PREVIEW_DAILY_CAP) base.previewAccumulatedToday = PREVIEW_DAILY_CAP;
   if (base.lastTouchedDate && base.lastTouchedDate !== today) {
     base.pointsAtIntervalStart = base.points;
-    // A full balance marks yesterday's completed stage. Partial balances,
-    // including the preview allowance already used, belong to the same stage.
-    if (base.accumulatedToday === DAILY_CAP) {
-      base.accumulatedToday = 0;
-      base.previewAccumulatedToday = 0;
-    }
+    // Short sessions add up within one local day. Only completed stages carry over.
+    base.accumulatedToday = 0;
+    base.previewAccumulatedToday = 0;
     base.wrongToday = 0;
     base.lastTouchedDate = today;
   }
@@ -157,9 +195,14 @@ export function pointsForQuizType(quizType) {
   return POINTS_FOR_QUIZ_TYPE[quizType] ?? 5;
 }
 
-export function sm2(progress, q, day = todayKey()) {
+function schedule(progress, days) {
+  // Calendar days may have 23 or 25 hours. Anchor every interval to local midnight.
+  progress.nextReview = startOfDay(addDays(progress.lastReview, days));
+}
+
+export function sm2(progress, q, answeredAt = Date.now()) {
   if (typeof q !== "number" || !Number.isFinite(q)) q = 5;
-  const card = normalizeProgress(progress, day);
+  const card = normalizeProgress(progress, todayKey(new Date(answeredAt)));
 
   if (q >= 3) {
     if (card.repetition === 0) card.interval = 1;
@@ -179,8 +222,8 @@ export function sm2(progress, q, day = todayKey()) {
   if (card.interval > MAX_INTERVAL) card.interval = MAX_INTERVAL;
   if (card.interval < 0) card.interval = 0;
 
-  card.lastReview = Date.now();
-  card.nextReview = card.lastReview + card.interval * DAY_MS;
+  card.lastReview = answeredAt;
+  schedule(card, card.interval);
   return card;
 }
 
@@ -188,8 +231,7 @@ function initMastered(progress) {
   progress.EF = DEFAULT_EF;
   progress.interval = MASTERED_INITIAL_INTERVAL;
   progress.repetition = 0;
-  progress.nextReview =
-    Date.now() + MASTERED_INITIAL_INTERVAL * DAY_MS;
+  schedule(progress, MASTERED_INITIAL_INTERVAL);
 }
 
 function scheduleStageUp(progress, newStage) {
@@ -197,8 +239,7 @@ function scheduleStageUp(progress, newStage) {
     initMastered(progress);
     return;
   }
-  const intervalDays = STAGE_UP_INTERVALS[newStage];
-  progress.nextReview = Date.now() + intervalDays * DAY_MS;
+  schedule(progress, STAGE_UP_INTERVALS[newStage]);
 }
 
 function resetToNew(progress) {
@@ -207,13 +248,14 @@ function resetToNew(progress) {
   progress.accumulatedToday = 0;
   progress.wrongToday = 0;
   progress.previewAccumulatedToday = 0;
-  progress.nextReview = Date.now();
+  progress.nextReview = progress.lastReview;
   progress.lastReview = null;
   progress.successCount = 0;
   progress.failCount = 0;
 }
 
-function applyMastered(progress, correct, day) {
+function applyMastered(progress, correct, answeredAt) {
+  progress.lastReview = answeredAt;
   if (correct) {
     const wasFreshlyPromoted = progress.repetition === 0;
     if (wasFreshlyPromoted) {
@@ -223,11 +265,10 @@ function applyMastered(progress, correct, day) {
       // Skip SM-2 here — advance repetition 0→1, keep the 60-day interval.
       progress.repetition = 1;
       progress.successCount += 1;
-      progress.lastReview = Date.now();
-      progress.nextReview = Date.now() + MASTERED_INITIAL_INTERVAL * DAY_MS;
+      schedule(progress, MASTERED_INITIAL_INTERVAL);
       return "progress";
     }
-    const next = sm2(progress, 5, day);
+    const next = sm2(progress, 5, answeredAt);
     progress.EF = next.EF;
     progress.interval = next.interval;
     progress.repetition = next.repetition;
@@ -246,17 +287,16 @@ function applyMastered(progress, correct, day) {
   progress.interval = 0;
   progress.repetition = 0;
   progress.failCount += 1;
-  progress.lastReview = Date.now();
-  progress.nextReview = Date.now() + DAY_MS;
+  schedule(progress, 1);
   return "reset-to-active";
 }
 
-function applyActive(progress, quizType, correct) {
+function applyActive(progress, quizType, correct, answeredAt) {
+  progress.lastReview = answeredAt;
   const cost = pointsForQuizType(quizType);
   const isPreview = quizType === PREVIEW_QUIZ_TYPE;
   if (correct) {
     if (isPreview && progress.previewAccumulatedToday >= PREVIEW_DAILY_CAP) {
-      progress.lastReview = Date.now();
       return "no-op-cap-reached";
     }
     const next = Math.min(DAILY_CAP, progress.accumulatedToday + cost);
@@ -268,7 +308,6 @@ function applyActive(progress, quizType, correct) {
       );
     }
     if (!isPreview) progress.successCount += 1;
-    progress.lastReview = Date.now();
     if (progress.accumulatedToday >= DAILY_CAP) {
       progress.points = Math.min(MAX_POINTS, progress.points + STAGE_UP_POINTS);
       progress.wrongToday = 0;
@@ -282,7 +321,6 @@ function applyActive(progress, quizType, correct) {
   progress.wrongToday += 1;
   progress.failCount += 1;
   progress.accumulatedToday = Math.max(0, progress.accumulatedToday - cost);
-  progress.lastReview = Date.now();
   if (progress.wrongToday >= RESET_WRONG_THRESHOLD) {
     resetToNew(progress);
     return "reset-to-new";
@@ -305,30 +343,43 @@ export function isStage0(progress) {
   return safeInt(progress.points, 0) < STAGE_UP_POINTS;
 }
 
-export async function writeQuizResult(wordId, quizType, correct, day = todayKey()) {
+export async function writeQuizResult(wordId, quizType, correct, answeredAt = Date.now(), mode, shown) {
   if (typeof wordId !== "number" || !Number.isFinite(wordId)) {
     throw new Error("recordQuizResult: wordId must be a number");
   }
   if (typeof correct !== "boolean") {
     throw new Error("recordQuizResult: correct must be boolean");
   }
+  const day = todayKey(new Date(answeredAt));
   const existing = await db.progress.get(wordId);
+  // A tab may still show a card that another session has already rescheduled.
+  // Partial gains on a still-due stage are cumulative, not conflicting writes.
+  if (mode === "repeat" && (!existing?.points || existing.nextReview > endOfDay(answeredAt) ||
+      (shown && (shown.points !== existing.points || shown.nextReview !== existing.nextReview)))) {
+    return { stale: true };
+  }
+  if (mode === "learn" && (existing?.points || shown?.points) &&
+      !(shown?.points === STAGE_UP_POINTS && existing?.points === STAGE_UP_POINTS &&
+        shown.nextReview === existing.nextReview &&
+        existing.lastTouchedDate === day && existing.accumulatedToday === DAILY_CAP)) {
+    return { stale: true };
+  }
   const progress = normalizeProgress(existing || createProgress(wordId), day);
   const previousBalance = progress.accumulatedToday;
   const mastered = isMastered(progress);
   let event;
   if (previousBalance >= DAILY_CAP) {
-    progress.lastReview = Date.now();
+    progress.lastReview = answeredAt;
     event = "no-op-cap-reached";
   } else if (mastered) {
-    event = quizType === PREVIEW_QUIZ_TYPE ? "progress" : applyMastered(progress, correct, day);
+    event = quizType === PREVIEW_QUIZ_TYPE ? "progress" : applyMastered(progress, correct, answeredAt);
   } else {
-    event = applyActive(progress, quizType, correct);
+    event = applyActive(progress, quizType, correct, answeredAt);
   }
   if (!mastered || quizType !== PREVIEW_QUIZ_TYPE || previousBalance >= DAILY_CAP) progress.lastTouchedDate = day;
   await db.progress.put(progress);
   const pointsEarned = Math.max(0, progress.accumulatedToday - previousBalance);
-  return { progress, event, pointsEarned };
+  return { progress, event, pointsEarned, firstTouch: !existing, previousReview: existing?.lastReview };
 }
 
 export async function recordQuizResult(wordId, quizType, correct) {
@@ -337,15 +388,18 @@ export async function recordQuizResult(wordId, quizType, correct) {
   return result;
 }
 
-export async function getDueProgress(limit = 200, { includeMastered = false } = {}) {
-  const now = Date.now();
+async function reviewCards({ includeMastered = false } = {}) {
   const progresses = await db.progress.toArray();
-  const due = progresses.filter(
+  return progresses.filter(
     (p) =>
       safeInt(p.points, 0) > 0 &&
-      (includeMastered || safeInt(p.points, 0) < MAX_POINTS) &&
-      safeInt(p.nextReview, 0) <= now
+      (includeMastered || safeInt(p.points, 0) < MAX_POINTS)
   );
+}
+
+export async function getDueProgress(limit = 200, options) {
+  const cutoff = endOfDay();
+  const due = (await reviewCards(options)).filter(p => safeInt(p.nextReview, 0) <= cutoff);
   due.sort((a, b) => a.nextReview - b.nextReview);
   return due.slice(0, limit);
 }
@@ -362,17 +416,41 @@ export function getCurrentLevel(activeLevels, masteredByLevel) {
 }
 
 export async function getDebtByLevel(activeLevels, options) {
-  const progresses = await getDueProgress(Infinity, options);
-  const words = await db.words.bulkGet(progresses.map(p => p.wordId));
-  const debtByLevel = {};
-  for (const lvl of CEFR_LEVELS) debtByLevel[lvl] = 0;
-  let total = 0;
-  for (const w of words) {
-    if (!w || !activeLevels.includes(w.level)) continue;
-    debtByLevel[w.level] = (debtByLevel[w.level] || 0) + 1;
-    total += 1;
+  return (await getDueBatch(activeLevels, 0, options)).debt;
+}
+
+export async function getDueBatch(activeLevels, sessionSize, options) {
+  const cards = await reviewCards(options);
+  const byLevel = Object.fromEntries(CEFR_LEVELS.map(level => [level, 0]));
+  const levels = cards.length ? await getWordLevels() : null;
+  const partial = [];
+  const other = [];
+  const now = new Date();
+  const today = todayKey(now);
+  const cutoff = endOfDay(now);
+  let next = Infinity;
+  for (const progress of cards) {
+    const level = levels.get(progress.wordId);
+    if (!activeLevels.includes(level)) continue;
+    // Older databases and backups may still contain an hour within the due date.
+    if (progress.nextReview > cutoff) {
+      next = Math.min(next, progress.nextReview);
+      continue;
+    }
+    byLevel[level]++;
+    if (progress.lastTouchedDate === today && progress.accumulatedToday > 0 && progress.accumulatedToday < DAILY_CAP) {
+      partial.push(progress);
+    } else other.push(progress);
   }
-  return { total, byLevel: debtByLevel };
+  const debt = { total: partial.length + other.length, byLevel, partial: partial.length };
+  const limit = safeInt(sessionSize, 0);
+  if (!limit || !debt.total) return { debt, session: [], next };
+  // A short follow-up should reach the balances that expire tonight, even with a large backlog.
+  const selected = pickN(partial, limit);
+  if (!options?.partialOnly && selected.length < limit) selected.push(...pickN(other, limit - selected.length));
+  const words = await db.words.bulkGet(selected.map(progress => progress.wordId));
+  const session = selected.flatMap((progress, i) => words[i] ? [{ progress, word: words[i] }] : []);
+  return { debt, session, next };
 }
 
 export async function getNewWordPool(activeLevels, dailyNorm) {
@@ -424,25 +502,7 @@ export async function getNewWordPool(activeLevels, dailyNorm) {
 }
 
 export async function getDueSession(activeLevels, sessionSize, options) {
-  const size = Math.max(0, safeInt(sessionSize, 0));
-  const due = await getDueProgress(Infinity, options);
-  if (due.length === 0) return [];
-  const words = (await db.words.bulkGet(due.map(p => p.wordId))).filter(Boolean);
-  const wordsById = new Map(words.map((w) => [w.id, w]));
-  const filtered = due
-    .filter((p) => {
-      const w = wordsById.get(p.wordId);
-      return w && activeLevels.includes(w.level);
-    })
-    .map((p) => ({
-      progress: p,
-      word: wordsById.get(p.wordId),
-    }));
-  for (let i = filtered.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [filtered[i], filtered[j]] = [filtered[j], filtered[i]];
-  }
-  return filtered.slice(0, size);
+  return (await getDueBatch(activeLevels, sessionSize, options)).session;
 }
 
 export { todayKey, startOfDay };

@@ -403,6 +403,9 @@ class Companion extends HTMLElement {
         return;
       }
       button.dataset.command = action.id;
+      if (action.id === "album" || action.id === "arcade") {
+        button.dataset.caption = i18n.t(`companion.${action.id}Short`);
+      } else delete button.dataset.caption;
       button.style.left = `${orbit.points[i].x}px`;
       button.style.top = `${orbit.points[i].y}px`;
       const icon = button.firstElementChild;
@@ -636,7 +639,7 @@ class Companion extends HTMLElement {
       const [a, b, c] = this.taps;
       const quick = b - a, pause = c - b;
       if (quick >= 60 && quick <= 520 && pause >= Math.max(430, quick * 1.4) && pause <= 1800) {
-        storage.set("companionHandshake", true);
+        if (!storage.set("companionHandshake", true)) return;
         this.setOpen(false, true);
         this.react("secret", 1400);
         this.announce("secret");
@@ -737,9 +740,9 @@ class Companion extends HTMLElement {
 
   pinAct() {
     const remove = this.favourite === this.lastTrick;
+    const saved = remove ? storage.remove("companionFavourite") : storage.set("companionFavourite", this.lastTrick);
+    if (!saved) return;
     this.favourite = remove ? "" : this.lastTrick;
-    if (remove) storage.remove("companionFavourite");
-    else storage.set("companionFavourite", this.lastTrick);
     this.updateCommands();
     this.announce(remove ? "unpinned" : "pinned");
   }
@@ -753,7 +756,8 @@ class Companion extends HTMLElement {
 
   water() {
     this.setOpen(false, true);
-    const { plant, watered } = waterGarden();
+    const { plant, watered, failed } = waterGarden();
+    if (failed) return;
     this.announce(watered ? plant : "watered");
     this.propReaction(watered ? "drop" : "butterfly", "thoughtful", watered ? "fall" : "fly", 700, () =>
       this.propReaction(plant, "nestle", "spring", 1700));

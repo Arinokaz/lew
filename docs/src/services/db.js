@@ -1,4 +1,5 @@
 import Dexie from "../vendor/dexie.min.mjs";
+import { todayKey } from "./date.js";
 
 const db = new Dexie("lew");
 
@@ -23,10 +24,23 @@ db.version(3).stores({
   achievements: "id, unlockedAt",
 });
 
-db.version(4).stores({}).upgrade(async tx => {
+db.version(4).stores({});
+
+// An upgrade from any older release applies the latest content once, without rescheduling cards.
+db.version(5).stores({}).upgrade(async tx => {
   const { learningWord } = await Dexie.waitFor(import("./learning-card.js"));
   await tx.table("words").toCollection().modify(word => Object.assign(word, learningWord(word)));
 });
+db.version(6).stores({ meta: "" });
+
+export async function dataGeneration() {
+  return (await db.meta.get("generation")) ?? 0;
+}
+
+// Change the token in the same transaction as the records it protects.
+export async function advanceGeneration() {
+  await db.meta.put(await dataGeneration() + 1, "generation");
+}
 
 export default db;
 
@@ -54,6 +68,13 @@ export async function getWordsByIds(ids) {
   return db.words.where("id").anyOf(ids).toArray();
 }
 
+export async function getPracticeIds(level, masteredOnly) {
+  const ids = await (level === "all" ? db.words.toCollection() : db.words.where("level").equals(level)).primaryKeys();
+  if (!masteredOnly) return ids;
+  const mastered = new Set(await db.progress.where("points").aboveOrEqual(100).primaryKeys());
+  return ids.filter(id => mastered.has(id));
+}
+
 export async function getProgress(wordId) {
   return db.progress.get(wordId);
 }
@@ -72,19 +93,39 @@ export async function bulkPutProgress(progresses) {
 }
 
 export async function replaceWords(words) {
-  const updated = await prepareWords(words);
-  return db.transaction("rw", db.words, async () => {
+  const ids = new Set(words.map(word => word.id));
+  if (!ids.size || ids.size !== words.length) throw new Error("Invalid dictionary");
+  await db.transaction("rw", db.words, db.progress, db.stats, db.meta, async () => {
+    const tracked = await db.progress.toCollection().primaryKeys();
+    if (tracked.some(id => !ids.has(id))) throw new Error("Dictionary would orphan progress");
+    const byId = new Map(words.map(word => [word.id, word]));
+    for (const word of await db.words.bulkGet(tracked)) {
+      const next = word && byId.get(word.id);
+      if (!next || next.word !== word.word || next.type !== word.type || next.level !== word.level) {
+        throw new Error("Dictionary would reassign progress");
+      }
+    }
+    await db.stats.each(row => {
+      const refs = [...(row.startedIds || []), ...(row.writtenIds || []), ...Object.keys(row.misses || {}).map(Number)];
+      if (refs.some(id => !ids.has(id))) throw new Error("Dictionary would orphan history");
+    });
     await db.words.clear();
-    if (updated.length) await db.words.bulkPut(updated);
-  }).then(() => invalidateCache("words"));
+    await db.words.bulkPut(words);
+    await advanceGeneration();
+  });
+  invalidateCache("words");
+  notifyReplacement();
 }
 
-export async function replaceAll({ words, progress, stats, achievements }) {
+export async function replaceAll({ words, progress, stats, achievements, dailyPool }) {
   const updated = await prepareWords(words);
   return db.transaction(
     "rw",
-    [db.words, db.progress, db.stats, db.achievements],
+    [db.words, db.progress, db.stats, db.achievements, db.meta],
     async () => {
+      await advanceGeneration();
+      await db.meta.put(dailyPool?.day === todayKey() ? dailyPool : null, "dailyPool");
+      await db.meta.bulkDelete(["lastExport", "snoozedUntil"]);
       await db.words.clear();
       await db.progress.clear();
       await db.stats.clear();
@@ -140,7 +181,16 @@ const _cache = new Map();
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const cacheChanges = typeof window !== "undefined" && window.BroadcastChannel
   ? new window.BroadcastChannel("lew.db.cache") : null;
-cacheChanges?.addEventListener("message", event => clearCache(event.data));
+cacheChanges?.addEventListener("message", event => {
+  if (event.data === "replacement") {
+    clearCache();
+    window.dispatchEvent(new Event("lew:replacement"));
+  } else clearCache(event.data);
+});
+
+export function notifyReplacement() {
+  cacheChanges?.postMessage("replacement");
+}
 
 async function cached(key, loader) {
   const entry = _cache.get(key);
@@ -203,8 +253,12 @@ export async function clearWords() {
 export async function clearAll() {
   await db.transaction(
     "rw",
-    [db.words, db.progress, db.stats, db.achievements],
+    [db.words, db.progress, db.stats, db.achievements, db.meta],
     async () => {
+      const next = await dataGeneration() + 1;
+      await db.meta.clear();
+      await db.meta.put(next, "generation");
+      await db.meta.put(null, "dailyPool");
       await db.words.clear();
       await db.progress.clear();
       await db.stats.clear();

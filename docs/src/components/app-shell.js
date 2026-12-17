@@ -2,7 +2,9 @@ import * as router from "../router.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import { escapeHtml } from "../utils/html.js";
-import { setQuizActive } from "../quiz-state.js";
+import { isQuizActive, setQuizActive } from "../quiz-state.js";
+import { endOfDay, todayKey } from "../services/date.js";
+import { toast } from "./toast.js";
 import "./icon.js";
 import "./companion.js";
 
@@ -36,6 +38,10 @@ class AppShell extends HTMLElement {
     this._mounted = true;
     this._renderShell();
     this._setupListeners();
+    this._day = todayKey();
+    this._checkDay();
+    document.addEventListener("visibilitychange", this._checkDay);
+    window.addEventListener("pageshow", this._checkDay);
     window.__appShell = this;
     this.ready = this._navigateTo(router.currentPath());
   }
@@ -43,6 +49,9 @@ class AppShell extends HTMLElement {
   disconnectedCallback() {
     this._navToken++;
     this._unsubscribe?.();
+    clearTimeout(this._dayTimer);
+    document.removeEventListener("visibilitychange", this._checkDay);
+    window.removeEventListener("pageshow", this._checkDay);
     document.removeEventListener("click", this._moreDocClickHandler);
     document.removeEventListener("keydown", this._moreKeyHandler);
     this._unmountPage?.();
@@ -53,6 +62,18 @@ class AppShell extends HTMLElement {
       setQuizActive(false);
     }
   }
+
+  _checkDay = () => {
+    clearTimeout(this._dayTimer);
+    const now = new Date();
+    this._dayTimer = setTimeout(this._checkDay, endOfDay(now) + 1 - now);
+    if (this._day === todayKey(now)) return;
+    this._day = todayKey(now);
+    const path = router.currentPath();
+    if (!["/", "/learn", "/repeat", "/stats", "/dictionary"].includes(path)) return;
+    if (isQuizActive()) toast(i18n.t("study.newDay"));
+    router.replace(path, { force: true });
+  };
 
   _renderShell() {
     const lang = settings.get("uiLang");
@@ -85,9 +106,9 @@ class AppShell extends HTMLElement {
         ${ALL_NAV.map((item) => this._navItemHTML(item, current)).join("")}
         <div class="companion-bay" data-companion-zone="sidebar"></div>
       </nav>
+      <toast-stack aria-live="polite"></toast-stack>
       <main class="page" id="main" tabindex="-1"></main>
       <nav class="app-nav app-nav--mobile" aria-label="${i18n.t("a11y.mainNav")}">${bottomNavHTML}</nav>
-      <toast-stack aria-live="polite"></toast-stack>
       <lew-companion hidden></lew-companion>
     `;
     this._bindMoreMenu();
@@ -166,9 +187,9 @@ class AppShell extends HTMLElement {
       await this._navigateTo(path);
       if (token !== this._navToken) return;
       if (opts.restoreScroll && history.state?.scrollY != null) {
-        window.scrollTo({ top: history.state.scrollY, behavior: "auto" });
+          window.scrollTo({ top: history.state.scrollY, behavior: "instant" });
       } else {
-        window.scrollTo({ top: 0, behavior: "auto" });
+          window.scrollTo({ top: 0, behavior: "instant" });
       }
       if (opts.userInitiated !== false) this._focusMain();
     });

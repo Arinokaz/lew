@@ -1,16 +1,19 @@
-import db, { isImported } from "../services/db.js";
+import db, { getPracticeIds, isImported } from "../services/db.js";
 import * as settings from "../services/settings.js";
 import * as i18n from "../services/i18n.js";
 import * as router from "../router.js";
 import { CEFR_LEVELS } from "../services/settings.js";
 import { buildQuiz, QUIZ_TYPES } from "../services/quiz-factory.js";
-import { addSessionBonus } from "../services/stats.js";
 import { setQuizActive } from "../quiz-state.js";
-import { bindQuizAnswer } from "../quiz-session.js";
+import { bindQuizAnswer, finishQuiz, quizScope } from "../quiz-session.js";
 import { showSessionResult } from "../components/session-result.js";
 import { toastError } from "../components/toast.js";
 import { escapeHtml } from "../services/quiz-factory.js";
 import { shuffle } from "../services/random.js";
+import { pointsForQuizType } from "../services/srs.js";
+import { pace } from "../quiz-selector.js";
+import { phraseFor } from "../services/phrases.js";
+import { topicFilter } from "../components/phrase.js";
 import "../components/quiz-choice.js";
 import "../components/quiz-letters.js";
 import "../components/quiz-input.js";
@@ -54,12 +57,14 @@ export async function mount(outlet) {
             <option value="mastered">${i18n.t("dictionary.mastered")}</option>
           </select>
         </label>
+        ${topicFilter()}
         <label class="dictionary__field">${i18n.t("quiz.chooseType")}
           <select name="exercise">${QUIZ_TYPES.map(k => `<option value="${k}">${escapeHtml(quizTypeLabel(k))}</option>`).join("")}</select>
         </label>
         <label class="dictionary__field">${i18n.t("quiz.wordCount")}
           <select name="size">${PRACTICE_SIZES.map(size => `<option value="${size}">${size}</option>`).join("")}</select>
         </label>
+        <output class="exercise-pace"></output>
         <p class="text-muted" role="status" hidden></p>
         <button class="btn btn--large btn--block" id="start" type="submit">
           ${escapeHtml(i18n.t("quiz.start"))}
@@ -71,31 +76,86 @@ export async function mount(outlet) {
   const startBtn = outlet.querySelector("#start");
 
   const form = outlet.querySelector("form");
+  const setup = form.closest(".quiz-page");
   const notice = form.querySelector('[role="status"]');
-  form.addEventListener("change", () => { notice.hidden = true; });
+  const { level, pool, topic } = form.elements;
+  let counting = false;
+  let starting = false;
+  const updatePace = () => {
+    if (counting || starting) return;
+    const requested = Number(form.elements.size.value);
+    const available = topic.selectedOptions[0].dataset.count;
+    const size = Math.min(requested, Number(available ?? requested));
+    notice.hidden = size > 0;
+    startBtn.disabled = !size;
+    notice.textContent = size ? "" : i18n.t("quiz.empty");
+    form.querySelector("output").value = size
+      ? i18n.t("study.round", { n: size, pace: pace(pointsForQuizType(form.elements.exercise.value), size) }) : "";
+  };
+  let revision = 0;
+  async function updateCounts() {
+    const current = ++revision;
+    counting = true;
+    startBtn.disabled = true;
+    notice.hidden = true;
+    form.querySelector("output").value = i18n.t("common.loading");
+    try {
+      const ids = await getPracticeIds(level.value, pool.value === "mastered");
+      if (!active || current !== revision || !form.isConnected) return;
+      const counts = new Map([["", ids.length]]);
+      for (const id of ids) {
+        const key = phraseFor(id)?.topic;
+        if (key) counts.set(key, (counts.get(key) || 0) + 1);
+      }
+      for (const option of topic.options) {
+        const label = option.value ? i18n.t(`dictionary.topics.${option.value}`) : i18n.t("dictionary.all");
+        const count = counts.get(option.value) || 0;
+        option.dataset.count = count;
+        option.textContent = `${label} (${count})`;
+      }
+    } catch (error) {
+      if (active && current === revision) {
+        for (const option of topic.options) delete option.dataset.count;
+        toastError(i18n.t("common.loadError"));
+      }
+    } finally {
+      if (active && current === revision) {
+        counting = false;
+        updatePace();
+      }
+    }
+  }
+  updateCounts();
+  level.addEventListener("change", updateCounts);
+  pool.addEventListener("change", updateCounts);
+  form.addEventListener("change", updatePace);
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
     if (!active || startBtn.disabled) return;
+    starting = true;
     startBtn.disabled = true;
-    const { level, pool, exercise, size } = Object.fromEntries(new FormData(form));
+    const { exercise, size, topic: selectedTopic, level: band, pool: range } = Object.fromEntries(new FormData(form));
     const requestedSize = Number(size);
     const limit = PRACTICE_SIZES.includes(requestedSize) ? requestedSize : PRACTICE_SIZES[0];
     try {
-      let ids = level === "all" ? await db.words.toCollection().primaryKeys()
-        : await db.words.where("level").equals(level).primaryKeys();
-      if (pool === "mastered") {
-        const mastered = new Set(await db.progress.where("points").aboveOrEqual(100).primaryKeys());
-        ids = ids.filter(id => mastered.has(id));
-      }
+      const scope = await quizScope(() => active);
+      let ids = await getPracticeIds(band, range === "mastered");
+      if (selectedTopic) ids = ids.filter(id => phraseFor(id)?.topic === selectedTopic);
       const words = (await db.words.bulkGet(shuffle(ids).slice(0, limit))).filter(Boolean);
       if (!active) return;
       if (!words.length) {
-        notice.hidden = false;
-        notice.textContent = i18n.t("quiz.empty");
+        await updateCounts();
         return;
       }
       setQuizActive(true);
-      await runSession(outlet, words, settings.get("translationLang"), exercise, () => active);
+      window.scrollTo({ top: 0, behavior: "instant" });
+      await runSession(outlet, words, settings.get("translationLang"), exercise, scope, () => {
+        if (!active) return;
+        outlet.replaceChildren(setup);
+        window.scrollTo({ top: 0, behavior: "instant" });
+        level.focus({ preventScroll: true });
+        updateCounts();
+      });
     } catch (error) {
       console.error("[quiz]", error);
       if (active) {
@@ -104,7 +164,8 @@ export async function mount(outlet) {
       }
     } finally {
       if (active) {
-        startBtn.disabled = false;
+        starting = false;
+        updatePace();
         setQuizActive(false);
       }
     }
@@ -113,7 +174,8 @@ export async function mount(outlet) {
   return cleanup;
 }
 
-async function runSession(outlet, queue, translationLang, forcedType, isActive) {
+async function runSession(outlet, queue, translationLang, forcedType, scope, onAgain) {
+  const { isActive, generation } = scope;
   const answers = [];
   const start = Date.now();
 
@@ -129,17 +191,16 @@ async function runSession(outlet, queue, translationLang, forcedType, isActive) 
       continue;
     }
     if (!isActive()) return;
-    const result = await new Promise(resolve => drawQuiz(outlet, idx, queue.length, card, item, quizType, resolve, isActive));
+    const result = await new Promise(resolve => drawQuiz(outlet, idx, queue.length, card, item, quizType, resolve, scope));
     if (!isActive()) return;
     answers.push({ ...result, word: item });
   }
   if (!isActive()) return;
-  const bonus = answers.some(answer => !answer.unavailable) ? 25 : 0;
-  if (bonus) await addSessionBonus(bonus, Math.max(1, Math.round((Date.now() - start) / 60000)));
-  if (isActive()) showSessionResult(outlet, answers, bonus, i18n.t("learn.repeatSession"), () => router.replace("/quiz", { force: true }));
+  const bonus = await finishQuiz(answers, start, generation);
+  if (isActive()) showSessionResult(outlet, answers, bonus, i18n.t("quiz.newPractice"), onAgain);
 }
 
-function drawQuiz(outlet, idx, total, card, word, quizType, onResult, isActive) {
+function drawQuiz(outlet, idx, total, card, word, quizType, onResult, scope) {
   outlet.innerHTML = `
     <div class="quiz-page">
       <div class="quiz">
@@ -158,5 +219,5 @@ function drawQuiz(outlet, idx, total, card, word, quizType, onResult, isActive) 
   }
   mountEl.appendChild(quizEl);
 
-  bindQuizAnswer(quizEl, word, quizType, "practice", onResult, isActive);
+  bindQuizAnswer(quizEl, word, quizType, "practice", onResult, scope);
 }

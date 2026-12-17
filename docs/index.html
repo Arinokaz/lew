@@ -2,6 +2,8 @@
 <html lang="ru">
   <head>
     <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; media-src https://www.oxfordlearnersdictionaries.com/media/english/; connect-src 'self' https://www.oxfordlearnersdictionaries.com/media/english/" />
+    <meta name="referrer" content="no-referrer" />
     <meta
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover"
@@ -30,49 +32,12 @@
     <link rel="stylesheet" href="./styles/companion.css" />
     <link rel="stylesheet" href="./styles/visual-styles.css" />
 
-    <script>
-      (function () {
-        try {
-          var p = new URLSearchParams(location.search).get("p");
-          if (!p) return;
-          var decoded = decodeURIComponent(p);
-          if (!decoded || decoded === location.pathname) return;
-          var params = new URLSearchParams(location.search);
-          params.delete("p");
-          var qs = params.toString();
-          var clean = decoded + (qs ? "?" + qs : "") + location.hash;
-          history.replaceState(null, "", clean);
-        } catch (e) {}
-      })();
-    </script>
+    <script src="./route.js"></script>
 
     <title>LEW — Learn English Words</title>
 
     <link rel="modulepreload" href="./src/pages/dashboard.js" />
 
-    <style>
-      .splash {
-        position: fixed;
-        inset: 0;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: var(--space-4);
-        background: var(--color-bg);
-        z-index: var(--z-modal);
-        transition: opacity var(--transition-slow);
-      }
-      .splash--hidden {
-        opacity: 0;
-        pointer-events: none;
-      }
-      .splash__title {
-        font-size: var(--font-size-3xl);
-        font-weight: 800;
-        letter-spacing: -0.02em;
-      }
-    </style>
   </head>
   <body>
     <div id="app">

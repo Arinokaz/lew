@@ -31,10 +31,24 @@ class ToastStack extends HTMLElement {
       toast.addEventListener("click", onClick);
     } else toast.setAttribute("role", kind === "error" ? "alert" : "status");
     toast.textContent = message;
+    const inline = kind === "achievement" && document.querySelector(".session-result__achievements");
+    if (inline) {
+      inline.appendChild(toast);
+      return id;
+    }
     this.appendChild(toast);
     const timer = duration > 0 ? setTimeout(() => this.dismiss(id), duration) : null;
     this._toasts.set(id, { toast, timer });
     return id;
+  }
+
+  collectAchievements(host) {
+    for (const [id, { toast, timer }] of this._toasts) {
+      if (!toast.classList.contains("toast--achievement") || toast.classList.contains("toast--closing")) continue;
+      clearTimeout(timer);
+      this._toasts.delete(id);
+      host.appendChild(toast);
+    }
   }
 
   dismiss(id) {

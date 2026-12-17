@@ -1,30 +1,36 @@
-import db, { cacheQuizProgress } from "./db.js";
-import { todayKey } from "./date.js";
+import db, { cacheQuizProgress, dataGeneration } from "./db.js";
+import { daysBetween, todayKey } from "./date.js";
 import { xpForQuizType } from "./quiz-factory.js";
-import { writeQuizResult } from "./srs.js";
+import { STAGE_UP_POINTS, writeQuizResult } from "./srs.js";
 import { recordReview } from "./stats.js";
 
-export async function saveQuizAttempt(word, quizType, answer, mode, startedAt) {
+export async function saveQuizAttempt(word, quizType, answer, mode, answeredAt = Date.now(), shown, generation) {
   const { correct, skipped, studied, unavailable } = answer;
   const result = { ...answer, quizType, wordId: word.id, xp: 0 };
-  if (unavailable || (skipped && mode !== "practice")) return result;
+  if (unavailable || skipped) return result;
 
-  const day = todayKey();
+  const day = todayKey(new Date(answeredAt));
   const xp = xpForQuizType(quizType, correct);
-  const review = { correct, neutral: studied, xp, audio: quizType.includes("audio") };
-  if (mode === "practice") {
-    await recordReview(review, day);
-    return { ...result, xp };
-  }
-
-  const elapsed = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
-  const speed = correct && !studied ? Math.round(600 / elapsed) / 10 : 0;
-  const srs = await db.transaction("rw", db.progress, db.stats, async () => {
-    const update = await writeQuizResult(word.id, quizType, correct, day);
+  const review = { correct, neutral: studied, xp, audio: quizType.includes("audio"), answeredAt, quizType, wordId: word.id };
+  const srs = await db.transaction("rw", db.progress, db.stats, db.meta, db.words, async () => {
+    // BroadcastChannel can arrive late or be unavailable. The DB check is authoritative.
+    if ((generation !== undefined && generation !== await dataGeneration()) || !await db.words.get(word.id)) {
+      return { stale: true, replaced: true };
+    }
+    if (mode === "practice") {
+      await recordReview(review, day);
+      return {};
+    }
+    const update = await writeQuizResult(word.id, quizType, correct, answeredAt, mode, shown);
+    if (update.stale) return update;
     const stageUp = update.event === "stage-up" || update.event === "mastered";
-    await recordReview({ ...review, stageUp, isNew: mode === "learn" && stageUp, pointsEarned: update.pointsEarned, speed }, day);
+    const isNew = stageUp && update.progress.points === STAGE_UP_POINTS;
+    const delayed = mode === "repeat" && update.previousReview > 0 && daysBetween(update.previousReview, answeredAt) >= 7;
+    await recordReview({ ...review, stageUp, isNew, delayed, started: update.firstTouch && mode === "learn",
+      pointsEarned: update.pointsEarned }, day);
     return update;
   });
-  cacheQuizProgress(srs.progress);
+  if (srs.stale) return { ...result, ...srs };
+  if (srs.progress) cacheQuizProgress(srs.progress);
   return { ...result, ...srs, xp };
 }

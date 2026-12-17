@@ -17,6 +17,7 @@ import {
   isMastered,
   pointsForQuizType,
   recordQuizResult,
+  shuffleLearnGroup,
   MAX_POINTS,
   DAILY_CAP,
   RESET_WRONG_THRESHOLD,
@@ -26,10 +27,12 @@ import {
   MAX_INTERVAL,
   DAY_MS,
 } from "../docs/src/services/srs.js";
-import db from "../docs/src/services/db.js";
-import { todayKey } from "../docs/src/services/date.js";
+import db, { invalidateCache } from "../docs/src/services/db.js";
+import { addDays, startOfDay, todayKey } from "../docs/src/services/date.js";
+import { makeSeededRng } from "../docs/src/services/random.js";
 
 const fresh = () => createProgress(1);
+const midnightAfter = (time, days) => startOfDay(addDays(time, days));
 
 async function resetDb() {
   if (!indexedDB.databases) return;
@@ -280,16 +283,14 @@ describe("recordQuizResult — active phase (stages 1-4)", () => {
     await makeActive(15, 20);
     const r = await recordQuizResult(15, "type-in", true);
     assert.equal(r.progress.points, 40);
-    const intervalDays = (r.progress.nextReview - r.progress.lastReview) / DAY_MS;
-    assert.equal(intervalDays, 6);
+    assert.equal(r.progress.nextReview, midnightAfter(r.progress.lastReview, 6));
   });
 
   test("stage-up to 80 schedules +45 days", async () => {
     await makeActive(16, 60);
     const r = await recordQuizResult(16, "type-in", true);
     assert.equal(r.progress.points, 80);
-    const intervalDays = (r.progress.nextReview - r.progress.lastReview) / DAY_MS;
-    assert.equal(intervalDays, 45);
+    assert.equal(r.progress.nextReview, midnightAfter(r.progress.lastReview, 45));
   });
 
   test("stage-up to 100 initializes SM-2 fields", async () => {
@@ -299,6 +300,7 @@ describe("recordQuizResult — active phase (stages 1-4)", () => {
     assert.equal(r.event, "mastered");
     assert.equal(r.progress.EF, 2.5);
     assert.equal(r.progress.interval, 60);
+    assert.equal(r.progress.nextReview, midnightAfter(r.progress.lastReview, 60));
     assert.equal(r.progress.repetition, 0);
   });
 });
@@ -333,6 +335,7 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
     assert.equal(r.event, "progress");
     assert.equal(r.progress.interval, 60);
     assert.equal(r.progress.repetition, 1);
+    assert.equal(r.progress.nextReview, midnightAfter(r.progress.lastReview, 60));
   });
 
   test("subsequent corrects follow SM-2 progression", async () => {
@@ -340,6 +343,7 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
     await recordQuizResult(20, "en-to-l1", true);
     const second = await recordQuizResult(20, "en-to-l1", true);
     assert.equal(second.progress.interval, 150);
+    assert.equal(second.progress.nextReview, midnightAfter(second.progress.lastReview, 150));
     const r = await recordQuizResult(20, "en-to-l1", true);
     assert.ok(r.progress.interval >= 6);
   });
@@ -349,6 +353,7 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
     const r = await recordQuizResult(21, "en-to-l1", false);
     assert.equal(r.progress.points, 80);
     assert.equal(r.event, "reset-to-active");
+    assert.equal(r.progress.nextReview, midnightAfter(r.progress.lastReview, 1));
     assert.equal(r.progress.successCount, 5);
     assert.equal(r.progress.interval, 0);
     assert.equal(r.progress.repetition, 0);
@@ -366,46 +371,44 @@ describe("recordQuizResult — mastered phase (stage 5)", () => {
 });
 
 describe("stage progression lifecycle (integration)", () => {
-  test("a legacy balance survives multiple days, earns only the new delta and freezes after promotion", async () => {
+  test("midnight clears partial points and errors, preserving the due stage and its schedule", async () => {
     const id = 709;
     const previousDay = "2024-01-01";
     const due = Date.now() - DAY_MS;
     await db.progress.put({ ...createProgress(id), points: 20, nextReview: due,
       accumulatedToday: 5, wrongToday: 2, lastTouchedDate: previousDay });
     const second = await recordQuizResult(id, "tile-l1-en", true);
-    assert.equal(second.progress.accumulatedToday, 15);
+    assert.equal(second.progress.accumulatedToday, 10);
     assert.equal(second.pointsEarned, 10);
     assert.equal(second.progress.wrongToday, 0);
     assert.equal(second.progress.nextReview, due);
-    await db.progress.update(id, { lastTouchedDate: previousDay });
+    assert.equal((await recordQuizResult(id, "en-to-l1", true)).progress.accumulatedToday, 15);
     const third = await recordQuizResult(id, "en-to-l1", true);
     assert.equal(third.event, "stage-up");
     assert.equal(third.pointsEarned, 5);
     assert.equal(third.progress.points, 40);
-    const delay = third.progress.nextReview - third.progress.lastReview;
-    assert.ok(delay >= 6 * DAY_MS && delay < 6 * DAY_MS + 1000, "stage 2 interval");
+    assert.equal(third.progress.nextReview, midnightAfter(third.progress.lastReview, 6));
     assert.equal((await recordQuizResult(id, "type-in", false)).event, "no-op-cap-reached");
     await db.progress.update(id, { lastTouchedDate: previousDay, nextReview: due });
     assert.equal((await recordQuizResult(id, "en-to-l1", true)).progress.accumulatedToday, 5);
   });
 
-  test("previews on different days share the same 10-point allowance until the next stage", async () => {
+  test("yesterday's preview allowance and unfinished learning balance both reset", async () => {
     const id = 711;
-    for (let day = 0; day < 14; day++) {
-      await db.progress.update(id, { lastTouchedDate: "2024-01-01" });
-      const { progress, pointsEarned } = await recordQuizResult(id, "preview", true);
-      assert.equal(pointsEarned, day < 10 ? 1 : 0);
-      assert.equal(progress.points, 0);
-    }
-    assert.equal((await recordQuizResult(id, "tile-l1-en", true)).event, "stage-up");
-    await db.progress.update(id, { lastTouchedDate: "2024-01-01", nextReview: Date.now() });
-    assert.equal((await recordQuizResult(id, "preview", true)).progress.previewAccumulatedToday, 1);
+    for (let i = 0; i < 10; i++) await recordQuizResult(id, "preview", true);
+    assert.equal((await recordQuizResult(id, "preview", true)).pointsEarned, 0);
+    await recordQuizResult(id, "en-to-l1", true);
+    await db.progress.update(id, { lastTouchedDate: "2024-01-01" });
+    const { progress } = await recordQuizResult(id, "preview", true);
+    assert.equal(progress.previewAccumulatedToday, 1);
+    assert.equal(progress.accumulatedToday, 1);
+    assert.equal((await recordQuizResult(id, "tile-l1-en", true)).event, "progress");
   });
 
-  test("completing a carried balance at stage five also freezes subsequent answers that day", async () => {
+  test("a new day's full final stage also freezes subsequent answers that day", async () => {
     const id = 712;
     await db.progress.put({ ...createProgress(id), points: 80, accumulatedToday: 15, lastTouchedDate: "2024-01-01" });
-    assert.equal((await recordQuizResult(id, "type-in", true)).pointsEarned, 5);
+    assert.equal((await recordQuizResult(id, "type-in", true)).pointsEarned, 20);
     const result = await recordQuizResult(id, "type-in", false);
     assert.equal(result.event, "no-op-cap-reached");
     assert.equal(result.progress.points, 100);
@@ -726,6 +729,7 @@ describe("getNewWordPool — strict CEFR ordering", () => {
 
 describe("getDebtByLevel", () => {
   beforeEach(async () => {
+    invalidateCache();
     await db.words.clear();
     await db.progress.clear();
   });
@@ -750,6 +754,34 @@ describe("getDebtByLevel", () => {
     assert.equal(debt.total, 0);
     assert.equal(debt.byLevel.A1, 0);
     assert.equal(debt.byLevel.B1, 0);
+  });
+
+  test("one due batch counts all eligible cards and loads only the requested sample", async t => {
+    const { getDueBatch } = await import("../docs/src/services/srs.js");
+    const words = Array.from({ length: 10 }, (_, id) => makeWord(id, id === 9 ? "C1" : "A1"));
+    await db.words.bulkPut(words);
+    await db.progress.bulkPut(words.map(({ id }) => ({ wordId: id, points: id ? 20 : 100, nextReview: 1 })));
+    const read = t.mock.method(db.words, "bulkGet");
+    const { debt, session } = await getDueBatch(["A1"], 3, { includeMastered: true });
+    assert.equal(debt.total, 9);
+    assert.equal(debt.byLevel.A1, 9);
+    assert.equal(new Set(session.map(item => item.word.id)).size, 3);
+    assert.ok(session.every(item => item.word.id === item.progress.wordId && item.word.level === "A1"));
+    assert.deepEqual(read.mock.calls.map(call => call.arguments[0].length), [3]);
+  });
+
+  test("a short follow-up reaches today's unfinished reviews before other due cards", async () => {
+    const { getDueBatch } = await import("../docs/src/services/srs.js");
+    const words = [1, 2, 3, 4].map(id => makeWord(id, "A1"));
+    await db.words.bulkPut(words);
+    await db.progress.bulkPut(words.map(({ id }) => ({
+      wordId: id, points: 20, nextReview: 1, accumulatedToday: id === 1 ? 0 : 5,
+      lastTouchedDate: id === 2 ? "2001-01-01" : todayKey(),
+    })));
+    const { session, debt } = await getDueBatch(["A1"], 2);
+    assert.equal(debt.total, 4);
+    assert.equal(debt.partial, 2);
+    assert.deepEqual(session.map(item => item.word.id).sort(), [3, 4]);
   });
 
   test("counts due words with points > 0 and nextReview <= now", async () => {
@@ -822,6 +854,7 @@ describe("getDailyLearnPool — fixed-for-day snapshot", () => {
   beforeEach(async () => {
     await db.words.clear();
     await db.progress.clear();
+    await db.meta.clear();
     localStorage.clear();
   });
 
@@ -837,6 +870,23 @@ describe("getDailyLearnPool — fixed-for-day snapshot", () => {
       examples: [],
     };
   }
+
+  test("concurrent draws agree without LocalStorage and migrate an existing group once", async () => {
+    const { getDailyLearnPool, clearDailyLearnPool } = await import("../docs/src/services/srs.js");
+    await db.words.bulkPut(Array.from({ length: 60 }, (_, i) => makeWord(i, "A1")));
+    const key = `lew.learnDailyPool.${todayKey()}`;
+    const ids = [9, 3, 5, 1, 6];
+    localStorage.setItem(key, JSON.stringify({ quota: 5, ids }));
+    const draw = () => getDailyLearnPool(["A1"], 5);
+    assert.deepEqual((await draw()).map(word => word.id), ids);
+    localStorage.clear();
+    assert.deepEqual((await draw()).map(word => word.id), ids);
+    await clearDailyLearnPool();
+    const [first, second] = await Promise.all([draw(), draw()]);
+    assert.equal(first.length, 5);
+    assert.deepEqual(first, second);
+    assert.equal(localStorage.getItem(key), null);
+  });
 
   test("first call generates fresh pool from lowest active level", async () => {
     const words = [];
@@ -897,14 +947,15 @@ describe("getDailyLearnPool — fixed-for-day snapshot", () => {
     assert.equal(pool.length, 0);
   });
 
-  test("an inactive level does not survive in today's learn pool", async () => {
+  test("before study, disabling a level or enabling a lower one updates the draw", async () => {
     await db.words.bulkPut([makeWord(1, "A1"), makeWord(2, "B1")]);
     const { getDailyLearnPool } = await import("../docs/src/services/srs.js");
     await getDailyLearnPool(["A1"], 1);
     assert.equal((await getDailyLearnPool(["B1"], 1))[0].id, 2);
+    assert.equal((await getDailyLearnPool(["B1", "A1"], 1))[0].id, 1);
   });
 
-  test("changing dailyNorm mid-day regenerates snapshot with new size", async () => {
+  test("a quota change before the first answer regenerates the snapshot", async () => {
     const words = [];
     for (let i = 1; i <= 30; i++) words.push(makeWord(i, "A1"));
     await db.words.bulkPut(words);
@@ -921,6 +972,42 @@ describe("getDailyLearnPool — fixed-for-day snapshot", () => {
     const secondIds = second.map((w) => w.id).sort((a, b) => a - b);
     const thirdIds = third.map((w) => w.id).sort((a, b) => a - b);
     assert.deepEqual(thirdIds, secondIds, "matching quota must reuse snapshot");
+  });
+
+  test("today's first preview locks the entire group through quota changes, even after graduation", async t => {
+    const { getDailyLearnPool, startedDailyQuota } = await import("../docs/src/services/srs.js");
+    t.mock.timers.enable({ apis: ["Date"], now: +new Date(2026, 11, 31, 23, 59, 59) });
+    await db.words.bulkPut(Array.from({ length: 20 }, (_, i) => makeWord(i, "A1")));
+    await db.words.bulkPut(Array.from({ length: 15 }, (_, i) => makeWord(30 + i, "B1")));
+    const group = await getDailyLearnPool(["A1"], 5);
+    assert.equal(await startedDailyQuota(), null);
+    await recordQuizResult(group[0].id, "preview", true);
+    assert.equal(await startedDailyQuota(), 5);
+    assert.deepEqual(await getDailyLearnPool(["B1"], 5), group);
+    assert.deepEqual(await getDailyLearnPool(["A1"], 10), group);
+    for (const word of group) await recordQuizResult(word.id, "type-in", true);
+    for (const quota of [10, 5, 15]) assert.deepEqual(await getDailyLearnPool(["A1"], quota), group);
+    t.mock.timers.tick(1000);
+    assert.equal(await startedDailyQuota(), null);
+    const nextGroup = await getDailyLearnPool(["B1"], 15);
+    assert.deepEqual(nextGroup.map(w => w.level), Array(15).fill("B1"));
+    const tomorrow = await getDailyLearnPool(["A1"], 15);
+    assert.equal(tomorrow.length, 15);
+    assert.ok(!tomorrow.some(w => group.some(g => g.id === w.id)));
+  });
+
+  test("a lone unfinished word is more likely to appear early but every card still appears once", () => {
+    const rng = makeSeededRng(17);
+    const items = Array.from({ length: 20 }, (_, id) => ({
+      id, progress: { accumulatedToday: id ? 20 : 5, lastTouchedDate: todayKey() },
+    }));
+    let early = 0;
+    for (let n = 0; n < 300; n++) {
+      shuffleLearnGroup(items, rng);
+      assert.equal(new Set(items.map(item => item.id)).size, 20);
+      if (items.findIndex(item => !item.id) < 10) early++;
+    }
+    assert.ok(early > 190 && early < 270);
   });
 
   test("ignores legacy snapshot format (plain array without quota)", async () => {

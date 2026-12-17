@@ -3,6 +3,8 @@ const listeners = new Set();
 const BASE = new URL("./", document.baseURI).pathname;
 
 let current = toRel(location.pathname || "/");
+let position = history.state?.position ?? 0;
+let confirming = false;
 
 if (typeof window !== "undefined" && "scrollRestoration" in history) {
   history.scrollRestoration = "manual";
@@ -21,45 +23,53 @@ function toRel(full) {
   return f;
 }
 
-export function init(getRoutes) {
-  window.addEventListener("popstate", (e) => {
-    const next = toRel(location.pathname || "/");
-    if (next === current) return;
-    if (document.body.dataset.quizActive === "true") {
-      history.pushState({}, "", toFull(current));
-      import("./components/dialog.js").then(async ({ openDialog }) => {
-        const i18n = (await import("./services/i18n.js"));
-        const ok = await openDialog({
-          message: i18n.t("quiz.leaveConfirm"),
-          confirmLabel: i18n.t("quiz.leave"),
-          cancelLabel: i18n.t("common.cancel"),
-          danger: true,
-        });
-        if (ok) go(next, { force: true });
-      });
-      return;
+async function confirmExit() {
+  const { openDialog } = await import("./components/dialog.js");
+  const i18n = await import("./services/i18n.js");
+  return openDialog({
+    message: i18n.t("quiz.leaveConfirm"),
+    confirmLabel: i18n.t("quiz.leave"),
+    cancelLabel: i18n.t("common.cancel"),
+    danger: true,
+  });
+}
+
+export function saveView(view) {
+  if (!confirming) history.replaceState({ ...history.state, view }, "");
+}
+
+export function init() {
+  history.replaceState({ ...history.state, position }, "");
+  window.addEventListener("popstate", async () => {
+    if (confirming) return;
+    if (document.body.dataset.quizActive === "true" && toRel(location.pathname) !== current) {
+      // The browser has already moved. Only cancellation needs another traversal.
+      confirming = true;
+      const from = current;
+      const leave = await confirmExit();
+      confirming = false;
+      if (current !== from) return;
+      if (!leave) {
+        const delta = position - (history.state?.position ?? position - 1);
+        if (delta) history.go(delta);
+        return;
+      }
     }
+    const next = toRel(location.pathname || "/");
+    position = history.state?.position ?? position - 1;
+    if (next === current) return;
     current = next;
     emit(current, { restoreScroll: true });
   });
 
-  document.addEventListener("click", (e) => {
+  document.addEventListener("click", async (e) => {
     const link = e.target.closest("a[data-link]");
     if (!link) return;
     const href = link.getAttribute("href");
     if (!href || href.startsWith("http") || href.startsWith("#")) return;
     e.preventDefault();
     if (document.body.dataset.quizActive === "true" && href !== current) {
-      import("./components/dialog.js").then(async ({ openDialog }) => {
-        const i18n = (await import("./services/i18n.js"));
-        const ok = await openDialog({
-          message: i18n.t("quiz.leaveConfirm"),
-          confirmLabel: i18n.t("quiz.leave"),
-          cancelLabel: i18n.t("common.cancel"),
-          danger: true,
-        });
-        if (ok) go(href);
-      });
+      if (!confirming && await confirmExit()) go(href);
       return;
     }
     go(href);
@@ -75,14 +85,11 @@ export function go(path, opts = {}) {
   const userInitiated = opts.userInitiated !== false;
   const full = toFull(rel);
   if (!opts.replace) {
-    try {
-      history.replaceState({ scrollY: window.scrollY }, "", toFull(current));
-    } catch (e) {
-      history.replaceState({}, "", toFull(current));
-    }
-    history.pushState({}, "", full);
+    history.replaceState({ ...history.state, position, scrollY: window.scrollY }, "", toFull(current));
+    history.pushState({ position: position + 1 }, "", full);
+    position++;
   } else {
-    history.replaceState({}, "", full);
+    history.replaceState({ position, view: rel === current ? history.state?.view : undefined }, "", full);
   }
   current = rel;
   emit(current, { restoreScroll: false, userInitiated });

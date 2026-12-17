@@ -7,7 +7,7 @@
 > - SRS uses a **points-based hybrid** (0–100 pts drive stages, SM-2 reserved for mastered phase ≥100 pts). Quiz difficulty is **not** tied to stage — the user freely picks any of 9 quiz types per session.
 > - UI is **mobile-first** (safe-area aware, inline-SVG icons via `<lew-icon>`, `<lew-dialog>` for confirms, "5 + More" bottom nav, segmented controls, dropdown nav on `≥1024px` becomes left sidebar). All styles live in `docs/styles/*.css` — never inject `<style>` from JS, never inline `style=""` except for truly dynamic values (`width:%`, `height:%`).
 > - Polish audit (`P15`) is done: `<lew-toggle>` CSS fix, audio parity in every quiz component, WCAG AA contrast (`--color-primary` → `#4f46e5`), `color-scheme`, `forced-colors`, `withTimeout` for IDB, scroll-restoration, leave-quiz dialog, iOS PWA meta, race-condition guards (`_navToken` on `<app-shell>`, `active` flag on every page), `document.title` dynamic, `view-transitions` ready.
-> - 165/165 tests green at the time of this revision.
+> - 255/255 tests green at the time of this revision.
 
 ---
 
@@ -35,7 +35,7 @@
 | Service Worker | **Native, no Workbox** | Hand-written `service-worker.js` |
 | Router | **History API + custom router** | SPA, no library; scroll-restore on back/forward |
 | Dev server | **`npx serve` or `python3 -m http.server`** | No bundler, no Vite |
-| Unit tests | **`node --test`** (built into Node 18+) | Zero test deps; `fake-indexeddb` for DB tests |
+| Unit tests | **`node --test`** | `fake-indexeddb` and `jsdom`; see `package.json` engines (Node 22.22.2+, 24.15.0+ or 26+) |
 | Build step | **None for source** | `dist/lew.bundle.js` exists as a possible future optimization, not used in development |
 
 **Production rule:** the deployed app is just static files. No bundling, no transpilation, no source maps.
@@ -78,7 +78,8 @@ The dictionary comes from `words.json` in the project root.
 3. **`href` field is ignored.** Not stored in IndexedDB, not shown in UI.
 4. **Audio is external** (Oxford CDN). Cached lazily through Service Worker.
 5. **`word` is lowercase** in raw data. Do not capitalize.
-6. **Learning senses:** `docs/data/learning-cards.js` is keyed by Oxford ID. Each entry supplies one RU/UA gloss; example overrides include all three languages. Use a sentence admitting the exact headword once. The raw dataset is unchanged.
+6. **Learning senses:** `docs/data/learning-cards.js` is keyed by Oxford ID. Each entry supplies one RU/UA gloss; example overrides include all three languages. Use a unique first sentence in each language and the exact headword once in English. Match audio and IPA to the chosen sense (e.g. `tear` as a drop vs. ripping paper). This pre-launch edition targets a clean import; no content migration is needed. The raw dataset is unchanged.
+7. **Topic collections:** `docs/data/phrases.js` groups `[id, en, ru, ua]` by topic. Each ID occurs at most once and the English phrase contains the exact headword once. Add topic names in all three `dictionary.topics` locales. The seven advanced topics support at least five cards per band for B1, B2 and C1. `phraseFor(id)` supplies the dictionary, preview, feedback, practice filter and masked hints. Phrases have no independent progress or backup records.
 
 ### Mapped structure (stored in IDB)
 
@@ -160,18 +161,19 @@ If a component needs IndexedDB, the data access goes through a service. Never ca
 
 ## 5. Data Model (IndexedDB via Dexie)
 
-### Schema (current: v4, indexes unchanged since v3)
+### Schema (current: v6, learning indexes unchanged since v3)
 
 ```js
-db.version(3).stores({
+db.version(6).stores({
   words:        'id, word, level, type',
   progress:     'wordId, nextReview, lastReview, points, lastTouchedDate',
   stats:        'date',
   achievements: 'id, unlockedAt',
+  meta:         '',
 });
 ```
 
-The IDB schema has shipped through v1 → v2 (SRS indexes) → v3 (achievement index) → v4 (apply learning senses to existing word records). The v4 content migration does not write progress, stats or achievements. Imports and restores apply the same senses.
+The IDB schema has shipped through v1 → v2 (SRS indexes) → v3 (achievement index) → v4 (learning senses) → v5 (pronunciations, translations and examples) → v6 (local `meta` store). Content migrations touch only `words`. Preserve the ID, headword, part of speech and CEFR tuple pinned in `tests/import.test.js`. Backup format v3 has independent versioning: validate export and restore with the same reader. Legacy backups may contain fewer words; recover missing glosses from known Oxford identities only. Check audio sources with `isOxfordAudio`. Never restore local generation or export/reminder timestamps from a file.
 
 ### `words` table
 
@@ -193,11 +195,11 @@ The IDB schema has shipped through v1 → v2 (SRS indexes) → v3 (achievement i
 | `wordId` | number | — | Primary key (= words.id) |
 | `points` | number | `0` | **0–100**, primary progress metric |
 | `pointsAtIntervalStart` | number | `0` | Snapshot of `points` taken on first touch each interval day. Floor during the active phase; `points` never decreases within an active interval. |
-| `accumulatedToday` | number | `0` | 0–20 points toward the next stage. Partial balances carry over. A full balance freezes the word for the rest of that day. |
+| `accumulatedToday` | number | `0` | 0–20 points toward the next stage for one local day. A full balance freezes the word until tomorrow. |
 | `wrongToday` | number | `0` | Wrong-answer count in **today's calendar day** |
-| `previewAccumulatedToday` | number | `0` | 0–10 points of preview allowance used for the current stage, including on earlier days. |
-| `lastTouchedDate` | string \| null | `null` | Local day boundary: reset `wrongToday`; reset both balances only if the previous stage was completed. |
-| `nextReview` | number | `Date.now()` | Set at stage-up (or `resetToNew` = now). For active words: stays at stage-up time + `STAGE_UP_INTERVALS[N]` days; if the user fails to close the cap on the due day, the word **stays due** (`nextReview <= now`) and reappears in `/repeat` until the cap is reached. Never reset by day rollover alone. |
+| `previewAccumulatedToday` | number | `0` | 0–10 points of today's preview allowance used. |
+| `lastTouchedDate` | string \| null | `null` | At local day rollover, `normalizeProgress` clears both balances and `wrongToday`, preserving permanent points and the schedule. |
+| `nextReview` | number | `Date.now()` | Schedule at local midnight on the target calendar date. Legacy timestamps are due from the beginning of their local date (`nextReview <= endOfDay()`). Partial reviews never postpone the due date. |
 | `lastReview` | number \| null | `null` | Timestamp of last answer |
 | `EF` | number | `2.5` | SM-2 easiness factor (active only when `points >= 100`) |
 | `interval` | number | `0` | SM-2 interval in days (active only when `points >= 100`) |
@@ -231,6 +233,9 @@ The IDB schema has shipped through v1 → v2 (SRS indexes) → v3 (achievement i
 | `stageUps` | number | Count of words that advanced a stage today |
 | `audioTotal` | number | Lifetime audio-quiz successes (drives `polyglot_audio`) |
 | `maxSpeed` | number | Best correct-answers-per-minute run today (drives `speed_demon`) |
+| `recentCorrectAt` | number[] | Actual correct answer times in the last rolling minute, including across midnight. Ignore legacy extrapolated `maxSpeed` for achievements. |
+| `startedIds`, `writtenIds` | number[] | First learning touches and correct typed cards. Deduplicate IDs across 30 and 7 local days, respectively. |
+| `skills`, `misses` | objects | Daily correct/total by exercise and delayed recall, and error counts by word ID. Optional in backup v3. Never persist guesses or infer missing skill history. |
 
 ### `achievements` table
 
@@ -242,7 +247,7 @@ The IDB schema has shipped through v1 → v2 (SRS indexes) → v3 (achievement i
 
 ### LocalStorage keys
 
-`theme`, `uiLang`, `translationLang`, `dailyNorm` (default **15**, options 5/10/15/20/25), `repeatSessionSize` (default **15**, options 10/15/20/50/100), `accent`, `activeLevels` (array), `soundEnabled`, `vibrationEnabled`, `firstLaunch`, `lastVisit`, `streakLastDay` (YYYY-MM-DD), `streakCount` (cached counter), `learnDailyPool.<YYYY-MM-DD>` (snapshot of today's learn pool id+quota).
+`theme`, `uiLang`, `translationLang`, `dailyNorm` (default **15**, options 5/10/15/20/25), `repeatSessionSize` (default **15**, options 10/15/20/50/100), `accent`, `activeLevels` (array), `soundEnabled`, `vibrationEnabled`, `firstLaunch`, `lastVisit`, `streakLastDay` (YYYY-MM-DD), `streakCount` (cached counter), `backupReminders` (default true). On failed writes keep the previous setting and show `lew:storage-error`.
 
 ---
 
@@ -282,16 +287,16 @@ The active learning phase (0–100 pts) uses a **points accumulator** with a per
 - **Wrong answer:** `accumulatedToday -= cost`, floor `0`. **Does NOT decrease `points`** (which is monotonic upward in the active phase). Cannot drop below `pointsAtIntervalStart` — guaranteed because `points` only grows.
 - **3 wrong on same word in one real day** → `resetToNew`: `points = 0`, `successCount = 0`, `failCount = 0`, `lastReview = null`, `lastTouchedDate = today`. Word is back in the new-word pool and re-enters today's `/learn` pool the next time `getDailyLearnPool` resolves a fresh day.
 - **No cap-reset on stage-up within the same day.** Spaced repetition depends on **time between reviews**, not cramming. The user cannot advance multiple stages in one real day by reaching one cap after another. After stage-up, the word becomes due again only after `STAGE_UP_INTERVALS[newStage]` days (1, 6, 16, or 45).
-- **If the user doesn't reach the cap on the day the word becomes due:** `nextReview` stays at its stage-up timestamp (already in the past), so the word remains due and reappears in `/repeat` on every subsequent session until the user finally closes the cap. This is intentional: SM-2 only works if the user is forced to recall.
+- **If the user doesn't reach the cap on the day the word becomes due:** the word stays due. Midnight clears its daily balance, preserving the original due date.
 - **Mastered word wrong (stage 5)** → drop to `points = 80` (stage 4, back to active), reset SM-2 fields to defaults, schedule `nextReview = +1 day`.
 - **First correct answer after reaching stage 5:** `applyMastered` is special-cased to skip SM-2 on this hit — it advances `repetition` 0→1 but **keeps the 60-day initial mastered interval**. Without this, SM-2 with `q=5, repetition=0` would set `interval=1`, throwing away the long-mastered reward. Subsequent correct answers go through normal `sm2()`.
-- **`preview` (study) sub-cap:** grants `+1 pt` per view, at most 10 per word per stage, even across days. At least 10 points must come from recall exercises. Preview does not increment `successCount`; `{ correct: true, studied: true }` records a neutral review with XP and no accuracy or sound feedback.
+- **`preview` (study) sub-cap:** grants `+1 pt` per view, up to 10 per word today. At least 10 points must come from recall exercises. Preview does not increment `successCount`; `{ correct: true, studied: true }` records a neutral review with XP and no accuracy or sound feedback.
 
 ### Stage-up interval table (active phase)
 
 ```js
 const STAGE_UP_INTERVALS = [null, 1, 6, 16, 45];
-// After stage-up to stage N (1..4): nextReview = now + STAGE_UP_INTERVALS[N] * DAY_MS
+// After stage-up to stage N (1..4): nextReview = startOfDay(addDays(answeredAt, STAGE_UP_INTERVALS[N]))
 // Stage-up to 5: initialize SM-2 fields (EF=2.5, interval=60, repetition=0)
 ```
 
@@ -301,7 +306,7 @@ const STAGE_UP_INTERVALS = [null, 1, 6, 16, 45];
 export function sm2(card, q) {
   if (q >= 3) {
     if (card.repetition === 0) card.interval = 1;
-    else if (card.repetition === 1) card.interval = 6;
+    else if (card.repetition === 1 && card.interval <= 1) card.interval = 6;
     else card.interval = Math.max(1, Math.round(card.interval * card.EF));
     card.repetition += 1;
     card.successCount += 1;
@@ -316,7 +321,7 @@ export function sm2(card, q) {
   if (card.interval > MAX_INTERVAL) card.interval = MAX_INTERVAL;
 
   card.lastReview = Date.now();
-  card.nextReview = card.lastReview + card.interval * DAY_MS;
+  card.nextReview = startOfDay(addDays(card.lastReview, card.interval));
   return card;
 }
 ```
@@ -328,17 +333,19 @@ export function sm2(card, q) {
 | Correct | `5` |
 | Wrong | `2` |
 
-### Entry point: `saveQuizAttempt(word, quizType, answer, mode, startedAt)`
+### Entry point: `saveQuizAttempt(word, quizType, answer, mode, answeredAt, shown, generation)`
 
-`quiz-attempt.js` saves the answer when submitted; feedback and advancing the card are separate. Learn/repeat update `progress` and `stats` in one Dexie transaction. Practice writes only `stats`; skipping an unheard recording writes neither table. The SRS update follows these steps:
+All three pages capture `quizScope` before drawing the group. Reset, dictionary replacement and restore advance `meta.generation` atomically. Check that token inside the answer, bonus and achievement transactions. BroadcastChannel closes outdated sessions promptly; correctness must not depend on message delivery.
+
+`quiz-attempt.js` saves the answer when submitted; feedback and advancing the card are separate. Learn/repeat update `progress` and `stats` in one Dexie transaction. Practice writes only `stats`. Skips, unheard recordings and stale cards write neither table and never earn XP or count toward accuracy. The SRS update follows these steps:
 
 1. Reuse the session attempt transaction; the standalone `recordQuizResult` opens its own `progress` transaction.
-2. Load progress (or `createProgress(wordId)`).
+2. Load progress and check mode, stage and due date against the displayed card inside the transaction. Ignore rescheduled cards but allow partial gains on a still-due stage.
 3. If `isMastered(progress)` → mastered path (`applyMastered` → either SM-2 progression or drop to stage 4).
 4. Else → active path: `normalizeProgress` (handles day rollover), then `applyActive(quizType, correct)` which raises/lowers `accumulatedToday` against the daily cap and triggers `stage-up` / `mastered` / `reset-to-new` as needed.
 5. Persist, invalidate the `progress` cache, return `{ progress, event }` where `event` ∈ `progress | stage-up | mastered | reset-to-new | reset-to-active | no-op-cap-reached`.
 
-Achievements run in the background. Retry a failed save on the same card; an aborted transaction has not written either record.
+Achievements run in the background. Retry a failed save on the same card; an aborted transaction has not written either record. Every 0 → 20 transition counts toward `learned`, including a final preview. `finishQuiz` awards 25 XP only for sessions with a recorded attempt or preview. A failed bonus or remaining-debt query must still leave usable results and release the navigation guard.
 
 ---
 
@@ -348,26 +355,26 @@ The app has **three independent modes**, each with its own page. The user picks 
 
 ### `/learn` — new words (stage 0)
 
-1. **Pool:** `getDailyLearnPool(activeLevels, dailyNorm)` is a fixed-for-day snapshot stored under the LocalStorage key `learnDailyPool.<YYYY-MM-DD>`. If the snapshot exists and its `quota` matches today's `dailyNorm`, return those exact word IDs resolved against IDB (so partial progress from earlier today is preserved). Otherwise build a fresh pool via `getNewWordPool` (which iterates active levels from lowest, prioritizing partial stage-0 words before fresh), snapshot it, and return.
+1. **Pool:** `getDailyLearnPool(activeLevels, dailyNorm)` stores `{ day, quota, ids, levels }` under `meta.dailyPool` in a read-write transaction. Read the old `lew.learnDailyPool.<YYYY-MM-DD>` only before the first v6 snapshot. Changing the norm or levels can rebuild an untouched group. After the first saved answer or preview, keep the full group until local midnight. Use the card’s level for distractors even if it is now inactive. Backup v3 preserves `{ day, quota, ids }` separately from tomorrow’s preferences.
 2. **Pool rule:** up to `dailyNorm` (default 15) stage-0 words across active levels. Fresh words are only introduced when the pool has room (so unfinished pool words stay tomorrow).
 3. **Quiz selection:** user picks any of 9 quiz types from a 3×3 grid; selection is per-session.
-4. **All pool words** are presented in the session queue.
-5. **Per-word flow:** each correct quiz increments `accumulatedToday`; each wrong quiz decrements it (floor 0) and increments `wrongToday`. Reaching `accumulatedToday >= 20` triggers stage-up → `points += 20` → `pointsAtIntervalStart = points` → `nextReview = +stage interval`; the word stays visible in the current session queue as "graduated" but further answers today return `no-op-cap-reached`. Partial progress (e.g. 15/20 at end of day) is preserved in the pool for tomorrow (still stage 0, so not in `/repeat`). 3 wrong → `resetToNew`.
-6. **Header CTA** on the page chooses quiz type → user clicks "Start". The session continues even after all words graduate.
+4. **All pool words** are presented once. `shuffleLearnGroup` gives unfinished cards a second chance at an early slot. Show remaining rounds per exercise cost based on the largest individual shortfall, never the average.
+5. **Per-word flow:** correct answers add points, errors subtract them (floor 0). At 20/20, promote, schedule and freeze the card. Unfinished words have priority at their level tomorrow, starting at 0/20. 3 wrong → `resetToNew`.
+6. **Short rounds:** dashboard and learn use `getDailyLearnGroup`. Repeat or switch exercises with the entire daily group, including finished cards. `study-progress.js` separates group points, secured words, graded accuracy and XP. `answer-review.js` shows mistakes inline and in the recap.
 
-### `/repeat` — due repeats (stages 1–4)
+### `/repeat` — due repeats (stages 1–5)
 
-1. **Due words:** `progress.points > 0 && progress.points < 100 && progress.nextReview <= now`.
-2. **Session:** `getDueSession(activeLevels, repeatSessionSize)` (default 15, options 10/15/20/50/100) returns a random sample from the due pool, joining progress with the word record by `wordId`.
+1. **Due words:** `progress.points > 0 && progress.nextReview <= endOfDay()`. Dashboard, learn and repeat include mastered cards; preview alone never reschedules SM-2.
+2. **Session:** `getDueBatch(activeLevels, repeatSessionSize, { includeMastered: true })` (default 15, options 10/15/20/50/100) counts debt by level, samples today's unfinished reviews first, then fills from the rest. Only the sample needs full words. Dashboard uses `partialOnly` to show these balances.
 3. **Quiz selection:** user picks any of 9 types per session.
 4. **Per-word flow:** same as `/learn` for the active phase, but on stage-up the word is **removed** from the current session queue (not shown again today). On wrong, `wrongToday++; resetToNew` if 3.
-5. **Word stays due across multiple sessions in the same day:** because `nextReview <= now` (set on a previous day and now in the past), the word keeps appearing in `/repeat` until the user closes the cap. This is by design.
+5. **Word stays due across multiple sessions in the same day:** until stage-up or reset.
 6. **Multiple sessions per day:** the page shows a "Next batch (N due left)" button while the due pool is non-empty.
 
 ### `/quiz` — free practice (sandbox)
 
-- User picks level (CEFR or "all"), range ("learned only" or "all"), quiz type and size (5 by default, 10/15/20 also available). Smaller pools use their actual size.
-- **Does NOT touch `progress` table** — only `stats.recordReview({ correct, isNew: false, xp, audio, speed })` and `stats.addSessionBonus(25)` at the end.
+- User picks level (CEFR or "all"), range ("mastered" or "all"), optional topic, quiz type and size (5 by default, 10/15/20 also available). Smaller pools use their actual size. Topic counts reflect level and range; recheck the selected IDs at session start.
+- **Does NOT touch `progress` table** — records graded attempts in `stats` and uses the same session bonus rule.
 
 ### Streak check
 
@@ -383,13 +390,14 @@ On Dashboard load (`refreshStreakOnVisit` in `docs/src/services/streak.js`):
 ### `today` definition
 
 - `today` = local user date, not UTC. `docs/src/services/date.js#todayKey()` returns `"YYYY-MM-DD"` from `getFullYear/getMonth/getDate`. All "interval day" boundaries (`lastTouchedDate`, the daily-stats row key, the daily pool snapshot) use this.
+- Use `startOfDay(addDays(answeredAt, days))` for all scheduled intervals, including SM-2. Keep the actual submission timestamp for `lastReview`. `<app-shell>` refreshes the dashboard, learn, repeat and stats routes at local midnight and on resume across a day boundary.
 - For tests, `todayKey(date)` accepts a `Date` argument so tests can freeze time deterministically.
 
 ---
 
 ## 8. Quiz Types
 
-Nine test types (rows 1–9) are available at every stage; the user picks freely per session. A tenth mode — `preview` — is a study step (no recall) with a per-stage allowance, available in `/learn` and `/repeat` above the quiz selector.
+Nine test types (rows 1–9) are available at every stage; the user picks freely per session. A tenth mode — `preview` — is a study step (no recall) with a daily allowance, available in `/learn` and `/repeat` above the quiz selector.
 
 | # | Key | Stimulus → Response | Component | Difficulty | SRS Pts |
 |---|---|---|---|---|---|
@@ -402,7 +410,7 @@ Nine test types (rows 1–9) are available at every stage; the user picks freely
 | 7 | `type-in` | L1 translation → EN word (typed) | `<quiz-input>` | hard | 20 |
 | 8 | `cloze` | Example with blank (typed) | `<quiz-cloze>` (input mode) | hard | 20 |
 | 9 | `audio-type-in` | 🔊 audio → EN word (typed) | `<quiz-input>` + audio | hard | 20 |
-| — | `preview` | Study card: word + type + level + phonetic + audio (US/UK) + translation + example, "Понятно" to advance | `<quiz-preview>` | study | 1 (sub-cap 10/stage/word) |
+| — | `preview` | Study card: word + type + level + phonetic + audio (US/UK) + translation + example, "Понятно" to advance | `<quiz-preview>` | study | 1 (sub-cap 10/day/word) |
 
 ### Component shared base
 
@@ -410,7 +418,7 @@ All quiz components extend `BaseQuizElement` (`docs/src/components/base-quiz-ele
 
 - `_installKeyHandler` / `_cleanupKeys` — keyboard handler attachment + cleanup on disconnect.
 - `_handleSkip` — fires `{ correct: false, skipped: true }` after announcing the correct answer.
-- `_fire({ correct, skipped }, skipped?)` — guarded by `this._answered`; schedules `setTimeout` then calls `setOnAnswer` callback.
+- `_fire({ correct }, skipped?)` — invokes the save callback immediately; only advancing is delayed. Wrong answers wait for Continue.
 - `_disableInputs()` — subclass override hook for "answers are locked, no further input allowed".
 - `_announceResult(correct, correctText)` — renders `.quiz__correct-answer` with role="status", moves focus there for keyboard users.
 - `disconnectedCallback` — clears any pending timers and removes the key listener (prevents audio-bleed and zombie events).
@@ -420,6 +428,7 @@ All quiz components extend `BaseQuizElement` (`docs/src/components/base-quiz-ele
 For multiple-choice quizzes (`en-to-l1`, `l1-to-en`, `audio-to-en`, `cloze-choice`):
 
 - **Excluded:** any word whose `progress.lastTouchedDate === today` (today's pool — avoids proactive/retroactive interference).
+- For reverse translation and cloze choices, exclude spellings sharing the exact target gloss in the selected language, including other entries of those spellings.
 - **Preferred:** words with `progress.points >= 40` (learned — re-exposure strengthens prior memory).
 - Same CEFR level (mandatory filter).
 - Same `type` (part of speech) when possible, else any CEFR-level match.
@@ -442,7 +451,7 @@ If a word has no `examples[0]` or the word doesn't appear as `\b…\b` in its ex
 
 ### Special UI conventions
 
-- **Audio quizzes:** the prompt is rendered with a `<button class="quiz__audio-btn">` that calls `playAudioUrl(audio-url)`. The audio autoplays 150ms after mount via a `setTimeout` whose handle is stored so `disconnectedCallback` can clear it (no audio bleeding into the next card).
+- **Audio quizzes:** the replay button starts playback on user request. Answers stay locked until the recording plays. Empty or whitespace-only typed submissions stay on the card without reaching grading. Dictionary player notifications use a per-request token so a failure only marks the selected accent on that card.
 - **Reveal after answer:** the correct/wrong label is rendered into `.quiz__correct-answer` with `role="status"` and given `tabindex="-1"`, then focused on `requestAnimationFrame` so keyboard users land somewhere meaningful.
 - **Disabled inputs after answer:** each quiz component overrides `_disableInputs()` to lock UI on fire.
 
@@ -453,17 +462,19 @@ If a word has no `examples[0]` or the word doesn't appear as `\b…\b` in its ex
 | Route | Page | Purpose |
 |---|---|---|
 | `/` | Dashboard | Home: streak, debt, CEFR progress, recent achievements, CTAs |
-| `/onboarding` | Onboarding | First-run import (DB rows + LocalStorage settings) |
+| `/onboarding` | Onboarding | Starting CEFR band and higher, optional eight-question suggestion without grading, daily norm, import |
 | `/learn` | Learn | New words session (stage 0) |
-| `/repeat` | Repeat | Due words session (stages 1–4) |
+| `/repeat` | Repeat | Due words session (stages 1–5) |
 | `/quiz` | Quiz | Free practice (sandbox; does not touch `progress`) |
 | `/dictionary` | Dictionary | Browse all 5,948 words |
 | `/stats` | Statistics | Charts + achievement gallery |
 | `/settings` | Settings | All user settings + backup/restore |
 
+`startPlacement` in `learning-card.js` scores two vocabulary probes per band A1–B2 in memory. Suggest one band above A1 for every two correct answers, capped at the first band with zero correct. A perfect run suggests trying C1, not a certified level. The user can choose manually at any point. Only apply the selected band and higher after import; never record placement attempts in SRS or stats.
+
 The router (`docs/src/router.js`) uses the History API:
 
-- `history.scrollRestoration = "manual"`; on each forward `go()` we `replaceState({ scrollY }, current)` first and `pushState({}, "", path)`, so navigating back restores the previous scroll position.
+- `history.scrollRestoration = "manual"`; `go()` keeps `position`, `scrollY` and page `view` on the previous entry. Restore dictionary filters, page and expanded cards before scrolling. Back already moved the browser: only cancellation traverses again, via `history.go(delta)`.
 - `popstate` triggers `emit(path, { restoreScroll: true })`.
 - A `data-link` global click handler intercepts SPA links.
 - If `document.body.dataset.quizActive === "true"`, attempting to navigate (forward via click or backward via popstate) opens `<lew-dialog>` (`quiz.leaveConfirm`) with the danger-style confirm; only on confirm does navigation proceed. `learn.js` / `repeat.js` / `quiz.js` set the flag on session start and clear it on completion/unmount.
@@ -600,7 +611,7 @@ npm test                  # node --test tests/*.test.js
 npm run test:watch        # node --test --watch tests/
 ```
 
-All tests must stay green. The current target is **165/165 pass**.
+All tests must stay green.
 
 ### Vendoring Dexie
 
@@ -614,14 +625,14 @@ Downloads Dexie's ESM build into `docs/src/vendor/dexie.min.mjs`. Run once durin
 ### Coverage (optional)
 
 ```bash
-npm run coverage          # c8 + node --test
+npm run coverage          # native Node test coverage, docs/src
 ```
 
 ### Build (out of scope for daily work)
 
 ```bash
 npm run build             # node tools/build.mjs → produces dist/lew.bundle.js
-npm run preview           # serves the bundled artifact for smoke testing
+npm run preview           # rebuilds and checks the offline shell before serving dist/
 ```
 
 The bundle is a possible future post-release optimization. The running app does **not** depend on it.
@@ -643,11 +654,11 @@ The bundle is a possible future post-release optimization. The running app does 
 | No Vite / no bundler in dev | Static files are deployable anywhere |
 | Vendored Dexie (no npm runtime) | Works offline from first load; no build step |
 | Cache API for audio (not precache all) | 5,948 audio files would be hundreds of MB; lazy is fine |
-| `node --test` | Zero-dep testing built into Node 18+ |
+| `node --test` | Built-in runner; DOM and DB tests use jsdom and fake-indexeddb |
 | Each `id` = separate card | Reflects the linguistic reality of homonyms |
 | Ignore `href` field | Avoids need for outbound network in core UI |
 | English-only `type` | Standard linguistic terminology; don't translate |
-| `/quiz` is sandbox only | Free practice must not pollute SRS progress; only `stats.xp` is touched |
+| `/quiz` is sandbox only | Free practice counts toward stats and achievements without changing SRS progress |
 | Distractors exclude today's pool | Avoids proactive/retroactive interference (Underwood 1957) |
 | Distractors prefer `points >= 40` | Re-exposure of already-learned words strengthens prior memory |
 | 3-wrong reset | Simpler than proportional penalties; matches Leitner-like models |
@@ -739,7 +750,7 @@ Dataset:  5948 words, 6.87 MB, 5 CEFR levels (A1–C1)
 Stack:    Pure JS + Web Components + Dexie + node --test
 SRS:      Points-based hybrid (0–100 pts); SM-2 only for mastered (≥100 pts)
 Quizzes:  9 types, user picks freely per session (easy 5 / medium 10 / hard 20 SRS pts)
-Storage:  IDB (words/progress/stats/achievements) + LS (settings, daily-pool snapshot, streak)
+Storage:  IDB (words/progress/stats/achievements/meta incl. daily pool) + LS (settings, streak)
 Offline:  SW precaches shell + data, lazy-caches audio; update toast on SW upgrade
 UI:       Mobile-first, safe-area, <lew-icon>/<lew-dialog>, "5 + More" nav (sidebar ≥1024px)
 Guards:   _navToken on app-shell, active flag per page, withTimeout on IDB, leave-quiz dialog

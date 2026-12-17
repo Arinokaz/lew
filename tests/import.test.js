@@ -1,6 +1,14 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mapWord, mapAll } from "../docs/src/services/import.js";
+import { createHash } from "node:crypto";
+import { senses } from "../docs/data/learning-cards.js";
+
+test("Oxford ID, spelling, part of speech and CEFR stay stable through content edits", () => {
+  const identities = Object.entries(senses).map(([id, sense]) => [id, ...sense.slice(0, 3)]);
+  assert.equal(createHash("sha256").update(JSON.stringify(identities)).digest("hex"),
+    "e2e43123dc6ef73a8e89693448135069d0c61198fe7f41d0337643e1e998c95c");
+});
 
 describe("mapWord — basic shape", () => {
   test("maps a well-formed raw entry", () => {
